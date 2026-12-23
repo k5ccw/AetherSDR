@@ -23,6 +23,7 @@ namespace AetherSDR::rtl {
 
 class RtlSdrWorker;
 class RtlSdrDdc;
+class RtlTcpDial;
 
 class RtlSdrBackend : public IRadioBackend {
     Q_OBJECT
@@ -100,6 +101,10 @@ private:
     bool hasAcceptedSlice(int sliceId) const;
     friend struct RtlSdrBackendTestAccess;
     void wireWorker();
+    void connectServer(const RadioConnectRequest& request);
+    // Fills m_requested from the restored state and connect parameters. False
+    // when the parameters name an invalid frequency.
+    bool prepareInitialRequest(const QVariantMap& params);
     void emitInitialState();
 
     int deviceIndexFromParams(const QVariantMap& params) const;
@@ -208,6 +213,7 @@ private:
     struct rtlsdr_dev* m_device{nullptr};
 
     std::unique_ptr<RtlSdrWorker> m_worker;
+    std::unique_ptr<RtlTcpDial> m_dial;   // engaged only while reaching an rtl_tcp server
     std::shared_ptr<RtlStartupTrace> m_startupTrace;
     void markStartup(RtlStartupTrace::Kind kind, int slot = -1);
     std::array<WfmStereoStatus, 8> m_wfmStatus{};

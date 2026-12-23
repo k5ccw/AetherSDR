@@ -1,7 +1,7 @@
 ---
 title: "RTL-SDR"
 slug: "/rtl-sdr"
-description: "AetherSDR can use an RTL-SDR USB dongle as a receiver."
+description: "AetherSDR can use an RTL-SDR dongle as a receiver, on USB or over the network."
 status: "Experimental, receive-only"
 applies_to: ["RTL-SDR"]
 ---
@@ -12,11 +12,11 @@ applies_to: ["RTL-SDR"]
 
 :::
 
-AetherSDR can use an RTL-SDR USB dongle as a receiver. Support is **experimental and receive-only**: one slice on one panadapter, demodulated on this computer. FlexRadio remains the supported target (see [Supported Radios](./supported-radios.md)).
+AetherSDR can use an RTL-SDR dongle as a receiver, plugged into this computer or shared over the network by an `rtl_tcp` server. Support is **experimental and receive-only**: one slice on one panadapter, demodulated on this computer. FlexRadio remains the supported target (see [Supported Radios](./supported-radios.md)).
 
 ## Requirements
 
-Official AppImage, macOS DMG and Windows release packages require the RTL-SDR backend and bundle its RTL-SDR, USB and FFTW libraries. A developer build can omit it. If **Connect by IP → Radio type:** has no **RTL-SDR (USB)** entry, and no dongle ever appears in the radio list, your build does not include it. Packaging does not install a USB driver or Linux device-access rules.
+Official AppImage, macOS DMG and Windows release packages require the RTL-SDR backend and bundle its RTL-SDR, USB and FFTW libraries. A developer build can omit it. If **Connect by IP → Radio type:** has no **RTL-SDR (network)** entry, and no dongle ever appears in the radio list, your build does not include it. Packaging does not install a USB driver or Linux device-access rules.
 
 Building from source: the `ENABLE_RTL` option is on by default and takes effect when both `librtlsdr` and single-precision FFTW (`fftw3f`) are found. See [Building from Source](./building-from-source.md).
 
@@ -27,6 +27,24 @@ Building from source: the `ENABLE_RTL` option is on by default and takes effect 
 3. Select the dongle and click **Connect Selected Radio**.
 
 The radio tab shows **Connected** with a green status dot once the USB connection is established. Amber indicates discovery; a USB receiver does not need a network heartbeat to show its connected state.
+
+### A dongle on another computer
+
+The dongle can be plugged into another computer, such as a Raspberry Pi at the antenna, that runs `rtl_tcp`. `rtl_tcp` comes with the RTL-SDR tools (the `rtl-sdr` package on Debian and Raspberry Pi OS).
+
+1. On the computer with the dongle, run `rtl_tcp -a 0.0.0.0`. It listens on TCP port 1234; add `-p` for another port.
+2. In AetherSDR, open **File → Connect to Radio...** and choose **+ Add radio by IP**.
+3. Set **Radio type:** to **RTL-SDR (network)** and enter that computer's address in **Radio IP:**.
+4. Change **Server port:** if the server does not use 1234.
+5. Click **Connect by IP**.
+
+- **Security:** `rtl_tcp` has no password and no encryption. Use it on your own network or over a VPN; do not forward its port to the internet.
+- **Bandwidth:** the stream takes 16 bits per sample, about 38 Mbit/s at the default 2.4 MS/s. Use wired Ethernet or strong Wi-Fi.
+- **One program at a time:** the server accepts a single client.
+- **Several dongles** on one computer: run one server per dongle, each on its own port, and save a connection for each.
+- **Settings** are saved per address and port, because `rtl_tcp` does not report the dongle's serial number. **Device serial:** shows that address.
+- **Controls are not confirmed by the dongle.** `rtl_tcp` never replies to a command, so a value shown as applied was delivered to the server.
+- Each retune of the capture skips a fraction of a second of samples that were already on their way. Tuning a slice inside the capture does not.
 
 ## Using an RTL-SDR
 
@@ -124,15 +142,26 @@ Frequency, mode, passband, sample rate and RF gain are saved per dongle, keyed b
 
 ## Troubleshooting
 
+### A network dongle does not connect
+
+1. **No RTL-SDR server answered**: check the address and port, that `rtl_tcp` was started with `-a 0.0.0.0` (without it, only its own computer can connect), and that its firewall allows the port.
+2. **Accepted the connection but did not answer**: another program is probably using the server. Close it, or restart `rtl_tcp`.
+
+### Audio from a network dongle breaks up
+
+The network is not keeping up with the stream.
+
+1. Move the server or this computer from Wi-Fi to Ethernet.
+
 ### The app closes during an RTL retune or disconnect
 
 Update to a build that includes the [RTL transfer cancellation fix](https://github.com/aethersdr/AetherSDR/issues/7397). Older builds could release USB transfers while cancellation callbacks were still pending; the crashes were seen on Windows. If the problem continues after updating, include the AetherSDR version and the Windows crash report when filing an issue.
 
-### No dongle in the list and no RTL-SDR (USB) radio type
+### No dongle in the list and no RTL-SDR (network) radio type
 
 Your copy of AetherSDR was built without the RTL-SDR backend.
 
-1. Check **Connect by IP → Radio type:** for an **RTL-SDR (USB)** entry.
+1. Check **Connect by IP → Radio type:** for an **RTL-SDR (network)** entry.
 2. If it is missing, use a build that includes the backend, or build from source with `librtlsdr` and `fftw3f` installed (see [Building from Source](./building-from-source.md)).
 
 ### The slice goes silent while you pan

@@ -3,6 +3,8 @@
 #include <QPointer>
 #include "core/backends/rtl/RtlSdrWorker.h"
 #include "core/backends/rtl/RtlSdrDdc.h"
+#include "core/backends/rtl/RtlTcpDevice.h"
+#include "core/RtlTcpEndpoint.h"
 #include "core/backends/RadioDelta.h"
 #include "core/backends/TransmitDelta.h"
 #include "core/backends/NotchDelta.h"
@@ -204,7 +206,7 @@ RtlSdrBackend::RtlSdrBackend(QObject* parent)
 
 RtlSdrBackend::~RtlSdrBackend()
 {
-    if (m_worker) {
+    if (m_worker || m_dial) {
         disconnectRadio();
     }
 }
@@ -358,8 +360,15 @@ RadioCapabilities RtlSdrBackend::capabilities() const
 
 void RtlSdrBackend::connectRadio(const RadioConnectRequest& request)
 {
-    if (m_worker) {
+    // The model retries every few seconds; a dial still under way is that retry.
+    if (m_dial && request.automaticReconnect) { return; }
+    if (m_worker || m_dial) {
         disconnectRadio();
+    }
+    // USB dongles are addressed by serial. Only a network one has a host.
+    if (!request.host.isEmpty()) {
+        connectServer(request);
+        return;
     }
 
     const auto params = request.params;
@@ -446,24 +455,6 @@ void RtlSdrBackend::connectRadio(const RadioConnectRequest& request)
 
     verifyDeviceSettingsIdentity(m_serial);
 
-    m_requested = {};
-    m_nextNotchId = 0;
-    m_requested.hardware.centerHz = static_cast<std::uint32_t>(m_panCenterHz);
-    m_requested.hardware.sampleRateHz = m_sampleRateHz;
-    m_requested.hardware.ppm = m_ppmCorrection;
-    m_requested.dcSuppression = m_dcSuppression;
-    if (params.contains("initialFrequencyHz")) {
-        const double hz = params.value("initialFrequencyHz").toDouble();
-        if (!std::isfinite(hz)) {
-            rtlsdr_close(devHandle); m_device = nullptr;
-            emit connectionError(tr("Invalid RTL-SDR initial frequency")); return;
-        }
-        m_requested.hardware.centerHz = static_cast<std::uint32_t>(clampFrequency(hz));
-    }
-    if (params.contains("sampleRateHz")) {
-        m_requested.hardware.sampleRateHz = clampSampleRate(params.value("sampleRateHz").toUInt());
-    }
-    const int requestedGain = std::clamp(params.value("gainDb", m_panRfGainDb).toInt(), -100, 100);
     m_tunerGainsTenths.clear();
     const int gainCount = rtlsdr_get_tuner_gains(devHandle, nullptr);
     if (gainCount > 0 && gainCount <= 256) {
@@ -472,10 +463,72 @@ void RtlSdrBackend::connectRadio(const RadioConnectRequest& request)
             m_tunerGainsTenths.clear();
         }
     }
-    m_requested.hardware.gainTenths = nearestGainTenths(m_tunerGainsTenths, requestedGain * 10);
-    m_requested.receivers = {initialReceiver()};
+    if (!prepareInitialRequest(params)) {
+        rtlsdr_close(devHandle); m_device = nullptr;
+        emit connectionError(tr("Invalid RTL-SDR initial frequency"));
+        return;
+    }
     m_modelName = m_product;
     startCapture(std::make_unique<RtlSdrWorker>(m_device, nullptr, m_receiverCapacity));
+}
+
+bool RtlSdrBackend::prepareInitialRequest(const QVariantMap& params)
+{
+    m_requested = {};
+    m_nextNotchId = 0;
+    m_requested.hardware.centerHz = static_cast<std::uint32_t>(m_panCenterHz);
+    m_requested.hardware.sampleRateHz = m_sampleRateHz;
+    m_requested.hardware.ppm = m_ppmCorrection;
+    m_requested.dcSuppression = m_dcSuppression;
+    if (params.contains("initialFrequencyHz")) {
+        const double hz = params.value("initialFrequencyHz").toDouble();
+        if (!std::isfinite(hz)) { return false; }
+        m_requested.hardware.centerHz = static_cast<std::uint32_t>(clampFrequency(hz));
+    }
+    if (params.contains("sampleRateHz")) {
+        m_requested.hardware.sampleRateHz = clampSampleRate(params.value("sampleRateHz").toUInt());
+    }
+    const int requestedGain = std::clamp(params.value("gainDb", m_panRfGainDb).toInt(), -100, 100);
+    m_requested.hardware.gainTenths = nearestGainTenths(m_tunerGainsTenths, requestedGain * 10);
+    m_requested.receivers = {initialReceiver()};
+    return true;
+}
+
+void RtlSdrBackend::connectServer(const RadioConnectRequest& request)
+{
+    const quint16 port = request.port ? request.port : RtlTcpEndpoint::kDefaultPort;
+    // The caller's identity already chose the settings scope; keep it.
+    const QString identity = request.serialIdentity.reportedSerial.isEmpty()
+        ? RtlTcpEndpoint::identity(request.host, port) : request.serialIdentity.reportedSerial;
+    m_dial = std::make_unique<RtlTcpDial>();
+    m_connecting = true;
+    // Both handlers retire the dial from inside its own signal.
+    connect(m_dial.get(), &RtlTcpDial::failed, this, [this](const QString& message) {
+        m_dial.release()->deleteLater();
+        m_connecting = false;
+        emit connectionError(message);
+    });
+    connect(m_dial.get(), &RtlTcpDial::ready, this, [this, identity, params = request.params] {
+        RtlTcpDial* const dial = m_dial.release();
+        dial->deleteLater();
+        std::unique_ptr<RtlTcpLink> link = dial->takeLink();
+        const tcp::Greeting greeting = dial->greeting();
+        m_connecting = false;
+        m_vendor = QStringLiteral("rtl_tcp");
+        m_product = tr("RTL-SDR network (%1)").arg(QLatin1String(tcp::tunerName(greeting.tuner)));
+        m_modelName = m_product;
+        m_serial = identity;
+        verifyDeviceSettingsIdentity(m_serial);
+        const std::vector<int> gains = tcp::tunerGainsTenths(greeting);
+        m_tunerGainsTenths = QVector<int>(gains.cbegin(), gains.cend());
+        if (!prepareInitialRequest(params)) {
+            emit connectionError(tr("Invalid RTL-SDR initial frequency"));
+            return;
+        }
+        startCapture(std::make_unique<RtlSdrWorker>(
+            std::make_unique<RtlTcpDevice>(std::move(link), greeting), nullptr, m_receiverCapacity));
+    });
+    m_dial->start(request.host, port, request.requireExplicitLocalBind, request.explicitLocalBindAddress);
 }
 
 RtlCaptureTransaction::Receiver RtlSdrBackend::initialReceiver() const
@@ -592,6 +645,7 @@ void RtlSdrBackend::wireWorker()
 
 void RtlSdrBackend::disconnectRadio()
 {
+    m_dial.reset();
     retirePcmStreams();
     retireNativeAudio();
     m_wfmStatus.fill(WfmStereoStatus::Unavailable);

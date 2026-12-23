@@ -19,6 +19,7 @@
 #include <QSysInfo>
 #include <QUrl>
 #include "core/NetworkPathResolver.h"
+#include "core/RtlTcpEndpoint.h"
 #include "core/RemoteSession.h"
 #include "ComboStyle.h"   // shared themed combo look (painted arrow)
 #include "FramelessResizer.h"
@@ -1091,7 +1092,7 @@ ConnectionPanel::ConnectionPanel(QWidget* parent, RemoteDiscovery remoteDiscover
     m_manualRadioTypeCombo->addItem(tr("ANAN-G2"), QString::fromLatin1(kFamilyAnan));
     m_manualRadioTypeCombo->addItem(tr("Icom (network)"), QString::fromLatin1(kFamilyIcom));
 #ifdef AETHER_BACKEND_RTL
-    m_manualRadioTypeCombo->addItem(tr("RTL-SDR (USB)"), QString::fromLatin1(kFamilyRtl));
+    m_manualRadioTypeCombo->addItem(tr("RTL-SDR (network)"), QString::fromLatin1(kFamilyRtl));
 #endif
     addManualRow(QStringLiteral("Radio type:"), m_manualRadioTypeCombo);
 
@@ -1182,6 +1183,15 @@ ConnectionPanel::ConnectionPanel(QWidget* parent, RemoteDiscovery remoteDiscover
     }
     connect(m_manualIcomPortCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int) { syncIcomPortCustomRow(); });
+
+    m_manualRtlPortSpin = new QSpinBox(manualGroup);
+    m_manualRtlPortSpin->setObjectName(QStringLiteral("connectionManualRtlPort"));
+    m_manualRtlPortSpin->setAccessibleName(tr("RTL-SDR server port"));
+    m_manualRtlPortSpin->setAccessibleDescription(
+        tr("TCP port of the rtl_tcp server. The usual port is %1.").arg(RtlTcpEndpoint::kDefaultPort));
+    m_manualRtlPortSpin->setRange(1, 65535);
+    m_manualRtlPortSpin->setValue(RtlTcpEndpoint::kDefaultPort);
+    m_manualRtlPortRow = addManualRow(QStringLiteral("Server port:"), m_manualRtlPortSpin);
 
     // CI-V is addressed: a radio on 0xA2 ignores frames to 0xA4, which looks like
     // "no scope, no TX" rather than "wrong address". Mostly a display: connect
@@ -2875,6 +2885,10 @@ void ConnectionPanel::applySavedSourceSelection(const QString& ip, bool restoreF
             standard ? IcomSettings::defaultBasePort() : basePort);
         syncIcomPortCustomRow();
     }
+    if (restoreFamily && familyFromProfile(profile) == QLatin1String(kFamilyRtl)) {
+        const int port = profile.value("rtl").toObject().value("port").toInt();
+        m_manualRtlPortSpin->setValue(port > 0 && port <= 65535 ? port : RtlTcpEndpoint::kDefaultPort);
+    }
 
     RadioBindSettings settings = bindSettingsFromProfile(profile);
     if (settings.mode == RadioBindMode::Explicit) {
@@ -3078,6 +3092,7 @@ void ConnectionPanel::updateManualFamilyHints()
     const bool hl2  = family == QLatin1String(kFamilyHl2);
     const bool anan = family == QLatin1String(kFamilyAnan);
     const bool icom = family == QLatin1String(kFamilyIcom);
+    const bool rtl  = family == QLatin1String(kFamilyRtl);
 
     // The credentials and network selectors belong to Icom alone. Hiding the
     // row CONTAINERS rather than the fields keeps their labels from being left
@@ -3098,6 +3113,9 @@ void ConnectionPanel::updateManualFamilyHints()
 
     if (m_manualAnanHintRow)
         m_manualAnanHintRow->setVisible(anan);
+    if (m_manualRtlPortRow) {
+        m_manualRtlPortRow->setVisible(rtl);
+    }
 
     if (icom) {
         // Fill from settings, and read the password out of the keychain — which
@@ -3161,6 +3179,12 @@ void ConnectionPanel::updateManualFamilyHints()
                       "Use this path when discovery broadcasts cannot reach the radio — a VPN, a "
                       "routed subnet, or a switch that drops broadcasts. AetherSDR sends an "
                       "openHPSDR Protocol 2 discovery request straight to the address you enter.")
+                : rtl
+                ? QStringLiteral(
+                      "Enter the address of the computer that has the dongle plugged in and is "
+                      "running rtl_tcp. The stream has no password or encryption, so use it on "
+                      "your own network or a VPN. A dongle plugged into this computer appears "
+                      "under Nearby radios instead.")
                 : QStringLiteral(
                       "Use this path for VPN or other routed networks where discovery broadcasts "
                       "cannot reach the radio. Enter the radio IP address and AetherSDR will take "
@@ -3171,6 +3195,7 @@ void ConnectionPanel::updateManualFamilyHints()
             icom ? QStringLiteral("Example: radio.local or 192.168.1.90")
           : hl2  ? QStringLiteral("Example: 192.168.1.21")
           : anan ? QStringLiteral("Example: 172.16.10.14")
+          : rtl  ? QStringLiteral("Example: 192.168.1.40 or raspberrypi.local")
                  : QStringLiteral("Example: 10.0.0.25"));
     }
 }
@@ -3245,6 +3270,9 @@ QJsonObject ConnectionPanel::saveManualProfile(const QString& targetIp,
         icom["base_port"] = basePort;
         profile["icom"] = icom;
         profile["schema_version"] = 2;
+    }
+    if (currentManualFamily() == QLatin1String(kFamilyRtl)) {
+        profile["rtl"] = QJsonObject{{"port", m_manualRtlPortSpin->value()}};
     }
 
     profiles[targetIp] = profile;
@@ -3751,10 +3779,46 @@ void ConnectionPanel::probeRadio(const QString& ip, bool restoreSavedFamily)
         return;
     }
 
+    if (currentManualFamily() == QLatin1String(kFamilyRtl)) {
+        connectRtlServer(trimmedIp, bindSettings);
+        return;
+    }
+
     RadioBindSettings flexBind = bindSettings;
     if (!resolveNamedSourceFamily(trimmedIp, &flexBind))
         return;
     probeFlexRadio(trimmedIp, flexBind);
+}
+
+void ConnectionPanel::connectRtlServer(const QString& host, const RadioBindSettings& bindSettings)
+{
+    resetManualConnectButton();
+    const QString target = normalizeManualIp(host);
+    if (target.isEmpty()) {
+        setManualMessage(tr("“%1” is not a valid host name or IP address.").arg(host), true);
+        reportStartupProbeFailure(tr("Invalid RTL-SDR server address “%1”.").arg(host));
+        return;
+    }
+    RadioInfo info;
+    info.family = QString::fromLatin1(kFamilyRtl);
+    info.address = QHostAddress(target);
+    info.hostname = info.address.isNull() ? target : QString();
+    info.port = static_cast<quint16>(m_manualRtlPortSpin->value());
+    info.model = tr("RTL-SDR (network)");
+    info.name = info.model;
+    info.nickname = info.model;
+    info.serial = RtlTcpEndpoint::identity(target, info.port);
+    info.serialIdentity.reportedSerial = info.serial;
+    info.isRouted = true;
+    info.bindSettings = bindSettings;
+    if (bindSettings.mode == RadioBindMode::Explicit) {
+        info.sessionBindAddress = bindSettings.bindAddress;
+    }
+    saveManualProfile(target, bindSettings, info.sessionBindAddress);
+    rememberManualIp(target);
+    setManualMessage(tr("Connecting to the RTL-SDR server at %1…").arg(target));
+    clearPendingIcomCredentials();
+    finishManualProbe(info);
 }
 
 bool ConnectionPanel::resolveNamedSourceFamily(const QString& host, RadioBindSettings* bind)
@@ -5559,6 +5623,10 @@ void ConnectionPanel::restoreWorkspaceManual(const QJsonObject& path)
     m_manualIpEdit->setText(path.value("host").toString());
     applySavedSourceSelection(path.value("host").toString(), true);
     setManualFamily(path.value("family").toString());
+    // One computer can serve several dongles, so the port comes from this
+    // connection rather than from whichever saved one shares its host.
+    const int rtlPort = path.value("route").toObject().value("rtl").toObject().value("port").toInt();
+    if (rtlPort > 0 && rtlPort <= 65535) { m_manualRtlPortSpin->setValue(rtlPort); }
     updateManualFamilyHints();
     const int civIndex = m_manualIcomCivCombo->findData(path.value("civ").toString());
     if (civIndex >= 0) { m_manualIcomCivCombo->setCurrentIndex(civIndex); }

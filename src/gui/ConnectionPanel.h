@@ -104,8 +104,8 @@ public:
     // handshake needs a username and password before the radio will answer with
     // anything useful, which is why the manual page grows credential fields.
     static constexpr const char* kFamilyIcom = "icom";
-    // RTL-SDR USB dongles (RTL2832U / R820T). USB-addressed (device index +
-    // serial), not network. Receive-only (Principle VI).
+    // RTL-SDR dongles. A USB one is discovered and addressed by serial; a
+    // network one is an rtl_tcp server reached by host and port. Receive-only.
     static constexpr const char* kFamilyRtl  = "rtl";
     // A remote aetherd engine (docs/aetherd-remote-backend.md); never a manual-IP choice.
     static constexpr const char* kFamilyAetherd = "aetherd";
@@ -290,6 +290,8 @@ private:
     // Session authentication failures and broadcast discovery are separate paths.
     // Interactive/automation attempts are silent once the startup probe ends.
     void reportStartupProbeFailure(const QString& reason, bool needsInput = false);
+    // An rtl_tcp server admits one client, so the connect is the probe.
+    void connectRtlServer(const QString& host, const RadioBindSettings& bindSettings);
     void handleHl2ProbeResult(Hl2ProbeResult probe, const QString& ip);
     void finishManualProbe(const RadioInfo& info, bool routedOnly = false,
                            std::optional<quint64> generation = std::nullopt);
@@ -469,6 +471,9 @@ private:
     QComboBox*   m_ic7110Market{nullptr};
     QWidget*     m_ic7110MarketRow{nullptr};
     QWidget*     m_manualIcomCivRow{nullptr};
+    // The rtl_tcp server's TCP port. Shown only for family "rtl".
+    QWidget*     m_manualRtlPortRow{nullptr};
+    QSpinBox*    m_manualRtlPortSpin{nullptr};
     // The hex entry's own row, shown only for "Custom...". Separate from the
     // combo's row so the two can be hidden independently — the label column is
     // measured across hidden rows too, so revealing this one does not move the
