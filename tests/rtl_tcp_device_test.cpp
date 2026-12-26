@@ -141,34 +141,81 @@ void collect(unsigned char* data, std::uint32_t size, void* context)
     if (++sink->blocks >= sink->stopAfter) { sink->device->cancelAsync(); }
 }
 
+// Virtual time: transfers arrive in lumps, blocks must leave evenly.
+void pacing()
+{
+    constexpr std::int64_t kMs = 1'000'000;
+    for (const std::uint32_t rate : {250'000u, 1'000'000u, 2'400'000u}) {
+        for (const double drift : {0.9998, 1.0, 1.0002}) {
+            rtl::RtlTcpPacer pacer;
+            pacer.configure(rate);
+            const double lumpNs = 1e9 * rtl::RtlTcpPacer::kTransferBytes / (rate * 2.0 * drift);
+            const std::int64_t nominal = std::int64_t(rtl::RtlTcpPacer::kBlockBytes * 1e9 / (rate * 2.0));
+            std::size_t backlog = 0, peak = 0;
+            std::int64_t last = -1, longest = 0;
+            int lumps = 0, dry = 0;
+            for (std::int64_t now = 0; now < 120'000 * kMs; now += kMs / 2) {
+                // Every seventh lump is 120 ms late, like a Wi-Fi retry.
+                while (now >= std::int64_t(lumps * lumpNs) + (lumps % 7 == 6 ? 120 * kMs : 0)) {
+                    backlog += rtl::RtlTcpPacer::kTransferBytes; ++lumps;
+                }
+                peak = std::max(peak, backlog);
+                std::int64_t wait = 0;
+                while ((wait = pacer.waitNs(backlog, now)) == 0) {
+                    if (last >= 0) { longest = std::max(longest, now - last); }
+                    last = now;
+                    backlog -= rtl::RtlTcpPacer::kBlockBytes;
+                    pacer.released(backlog, now);
+                }
+                dry += wait < 0 && last >= 0;
+            }
+            check(dry == 0, "late lumps never empty the backlog");
+            check(longest <= nominal + nominal / 50 + kMs, "blocks leave at an even pace");
+            check(peak < std::size_t(rate) * 2 * 2, "clock drift does not grow the backlog");
+        }
+    }
+    rtl::RtlTcpPacer pacer;
+    pacer.configure(1'000'000);
+    check(pacer.waitNs(pacer.startBytes() - 1, 0) < 0, "playback waits for a full reserve");
+    check(pacer.waitNs(pacer.startBytes(), 0) == 0, "playback starts at the reserve");
+    check(pacer.waitNs(100, 1) < 0 && pacer.waitNs(pacer.startBytes() - 1, 2) < 0,
+          "after running dry the reserve is rebuilt");
+}
+
 void stream()
 {
     auto wire = std::make_shared<Wire>();
     auto device = makeDevice(wire, tcp::Tuner::R820T);
     applyAll(*device, {146'520'000, 2'400'000, 0, 0, 0, 297});
     // I bytes are even and Q bytes odd, so any slip in pairing is visible.
-    const auto feed = [&wire](std::size_t bytes) {
-        for (std::size_t i = 0; i < bytes; ++i) { wire->incoming.push_back(i % 2 ? 1 : 2); }
+    const auto feed = [&wire](std::size_t from, std::size_t to) {
+        for (std::size_t i = from; i < to; ++i) { wire->incoming.push_back(i % 2 ? 1 : 2); }
     };
     wire->largestRead = 1447;   // odd, like a TCP segment boundary
-    const std::size_t block = 16384;
+    const std::size_t block = rtl::RtlTcpPacer::kBlockBytes;
     const std::size_t settle = 2'400'000 * 2 * 60 / 1000 / block + 1;
+    rtl::RtlTcpPacer pacer;
+    pacer.configure(2'400'000);
+    const std::size_t enough = (settle + 1) * block + pacer.startBytes();
 
     check(device->resetBuffer(), "buffer reset on a live link");
-    feed(block * (settle + 2));
+    for (std::size_t i = 0; i < settle * block; ++i) { wire->incoming.push_back(9); }
+    feed(0, enough);
     Sink sink{device.get()};
     check(device->readAsync(collect, &sink) == RtlTcpDevice::Cancelled && sink.blocks == 1,
           "a cancelled read is not an error");
-    check(wire->incoming.size() == block, "in-flight samples are discarded after a control change");
+    check(std::ranges::count(sink.bytes, std::uint8_t{9}) == 0,
+          "in-flight samples are discarded after a control change");
 
     // End a read partway through a block, then resume after a retune.
-    wire->incoming.resize(1001);
+    device->resetBuffer();
+    wire->incoming.clear();
+    feed(0, 1001);
     Sink partial{device.get()};
     check(device->readAsync(collect, &partial) == RtlTcpDevice::Stalled && partial.blocks == 0,
           "a silent server is reported as stalled");
-    wire->incoming.clear();
-    for (std::size_t i = 1001; i < block * (settle + 2); ++i) { wire->incoming.push_back(i % 2 ? 1 : 2); }
     device->resetBuffer();
+    feed(1001, enough + 1001);
     Sink resumed{device.get()};
     device->readAsync(collect, &resumed);
     bool paired = resumed.bytes.size() == block;
@@ -191,6 +238,7 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     framing();
     controls();
+    pacing();
     stream();
     std::printf("rtl_tcp device: %d failures\n", failures);
     return failures ? 1 : 0;

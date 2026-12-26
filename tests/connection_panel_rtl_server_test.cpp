@@ -32,7 +32,8 @@ int main(int argc, char** argv)
     auto* type = panel.findChild<QComboBox*>(QStringLiteral("connectionManualRadioType"));
     auto* ip = panel.findChild<QLineEdit*>(QStringLiteral("connectionManualIp"));
     auto* port = panel.findChild<QSpinBox*>(QStringLiteral("connectionManualRtlPort"));
-    if (!type || !ip || !port) {
+    auto* rate = panel.findChild<QComboBox*>(QStringLiteral("connectionManualRtlRate"));
+    if (!type || !ip || !port || !rate) {
         std::fprintf(stderr, "FAIL: connection panel controls not found\n");
         return 1;
     }
@@ -45,19 +46,25 @@ int main(int argc, char** argv)
     check(!port->parentWidget()->isHidden() && port->value() == 1234,
           "choosing RTL-SDR shows the port row at the usual port");
 
+    check(!rate->parentWidget()->isHidden() && rate->currentData().toUInt() == 1'000'000,
+          "a network dongle starts at a rate Wi-Fi can carry");
+
     port->setValue(1235);
+    rate->setCurrentIndex(rate->findData(250'000u));
     QString error;
     check(panel.automationConnectByIp(QStringLiteral("192.0.2.40"), QString(), &error)
           && requested, "an RTL-SDR server is requested without a separate probe");
     if (requested) {
         check(requested->family == QLatin1String("rtl") && requested->port == 1235
               && requested->connectHost() == QLatin1String("192.0.2.40"), "host and port are carried");
+        check(requested->requestedSampleRateHz == 250'000, "the chosen sample rate is carried");
         check(requested->serialIdentity.reportedSerial == QLatin1String("tcp:192.0.2.40:1235"),
               "the endpoint is the dongle's settings identity");
     }
 
     requested.reset();
     port->setValue(1234);
+    rate->setCurrentIndex(rate->findData(2'400'000u));
     check(panel.automationConnectByIp(QStringLiteral("Shack-Pi.local"), QString(), &error)
           && requested && requested->address.isNull()
           && requested->connectHost() == QLatin1String("Shack-Pi.local")
@@ -66,7 +73,9 @@ int main(int argc, char** argv)
 
     requested.reset();
     panel.probeRadio(QStringLiteral("192.0.2.40"), /*restoreSavedFamily=*/true);
-    check(requested && requested->port == 1235, "startup restores the port saved with the address");
+    check(requested && requested->port == 1235
+          && requested->requestedSampleRateHz == 250'000,
+          "startup restores the port and sample rate saved with the address");
 
     requested.reset();
     check(panel.automationConnectByIp(QStringLiteral("not a host"), QString(), &error)

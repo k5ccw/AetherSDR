@@ -1,7 +1,7 @@
 #include "core/backends/rtl/RtlTcpDevice.h"
 
 #include <QCoreApplication>
-#include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QNetworkProxy>
 #include <QTcpSocket>
 #include <QThread>
@@ -79,7 +79,7 @@ public:
 
     void waitReadable(int timeoutMs) override
     {
-        if (m_socket->bytesAvailable() == 0) { m_socket->waitForReadyRead(timeoutMs); }
+        m_socket->waitForReadyRead(timeoutMs);
     }
 
 private:
@@ -159,9 +159,37 @@ std::optional<RtlCaptureTransaction::Hardware> RtlTcpDevice::read()
 bool RtlTcpDevice::resetBuffer()
 {
     if (!m_link) { return false; }
+    constexpr std::size_t kBlock = RtlTcpPacer::kBlockBytes;
     const std::int64_t rate = m_sent[std::size_t(T::Control::SampleRate)].value_or(0);
-    const std::int64_t settleBytes = rate * 2 * kSettleMs / 1000;
-    m_discardBlocks = std::size_t(settleBytes / std::int64_t(m_block.size())) + 1;
+    // Everything received so far carries the old tuning; keep only the partial
+    // block, which holds the I/Q pairing.
+    while (m_backlog >= kBlock) { dropFrontBlock(); }
+    std::vector<std::uint8_t> ring((std::size_t(rate) * 2 * kRingSeconds / kBlock + 2) * kBlock);
+    std::copy_n(m_ring.begin() + std::ptrdiff_t(m_front), m_backlog, ring.begin());
+    m_ring = std::move(ring);
+    m_front = 0;
+    m_pacer.configure(std::uint32_t(rate));
+    m_discardBlocks = std::size_t(rate * 2 * kSettleMs / 1000 / std::int64_t(kBlock)) + 1;
+    return true;
+}
+
+void RtlTcpDevice::dropFrontBlock()
+{
+    m_front = (m_front + RtlTcpPacer::kBlockBytes) % m_ring.size();
+    m_backlog -= RtlTcpPacer::kBlockBytes;
+}
+
+bool RtlTcpDevice::receive()
+{
+    // A full ring leaves the rest with TCP, which makes the server drop.
+    while (m_backlog < m_ring.size()) {
+        const std::size_t back = (m_front + m_backlog) % m_ring.size();
+        const std::size_t room = std::min(m_ring.size() - back, m_ring.size() - m_backlog);
+        const qint64 count = m_link->read(m_ring.data() + back, room);
+        if (count < 0) { return false; }
+        if (count == 0) { break; }
+        m_backlog += std::size_t(count);
+    }
     return true;
 }
 
@@ -170,25 +198,29 @@ int RtlTcpDevice::readAsync(Callback callback, void* context)
     // A cancel that lands before this point is not lost: the worker repeats it
     // until the read ends, and its callback checks for pending work.
     m_cancel.store(false, std::memory_order_release);
-    QDeadlineTimer stall(m_stallTimeoutMs);
+    if (m_ring.empty()) { return ServerGone; }
+    m_pacer.restart();
+    QElapsedTimer clock;
+    clock.start();
+    std::int64_t lastArrivalNs = 0;
     while (!m_cancel.load(std::memory_order_acquire)) {
-        if (!m_link) { return ServerGone; }
-        const qint64 count = m_link->read(m_block.data() + m_fill, m_block.size() - m_fill);
-        if (count < 0) { return ServerGone; }
-        if (count == 0) {
-            if (stall.hasExpired()) { return Stalled; }
-            m_link->waitReadable(50);
-            continue;
-        }
-        stall.setRemainingTime(m_stallTimeoutMs);
-        m_fill += std::size_t(count);
-        if (m_fill < m_block.size()) { continue; }
-        m_fill = 0;
-        if (m_discardBlocks > 0) {
+        const std::size_t before = m_backlog;
+        if (!m_link || !receive()) { return ServerGone; }
+        const std::int64_t now = clock.nsecsElapsed();
+        if (m_backlog != before) { lastArrivalNs = now; }
+        while (m_discardBlocks > 0 && m_backlog >= RtlTcpPacer::kBlockBytes) {
+            dropFrontBlock();
             --m_discardBlocks;
+        }
+        const std::int64_t waitNs = m_pacer.waitNs(m_backlog, now);
+        if (waitNs == 0) {
+            callback(m_ring.data() + m_front, std::uint32_t(RtlTcpPacer::kBlockBytes), context);
+            dropFrontBlock();
+            m_pacer.released(m_backlog, now);
             continue;
         }
-        callback(m_block.data(), std::uint32_t(m_block.size()), context);
+        if (now - lastArrivalNs > std::int64_t(m_stallTimeoutMs) * 1'000'000) { return Stalled; }
+        m_link->waitReadable(waitNs < 0 ? 20 : int(std::min<std::int64_t>(20, waitNs / 1'000'000 + 1)));
     }
     return Cancelled;
 }

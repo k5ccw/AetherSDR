@@ -36,14 +36,16 @@ The dongle can be plugged into another computer, such as a Raspberry Pi at the a
 2. In AetherSDR, open **File → Connect to Radio...** and choose **+ Add radio by IP**.
 3. Set **Radio type:** to **RTL-SDR (network)** and enter that computer's address in **Radio IP:**.
 4. Change **Server port:** if the server does not use 1234.
-5. Click **Connect by IP**.
+5. Choose a **Sample rate:** the network can carry.
+6. Click **Connect by IP**.
 
 - **Security:** `rtl_tcp` has no password and no encryption. Use it on your own network or over a VPN; do not forward its port to the internet.
-- **Bandwidth:** the stream takes 16 bits per sample, about 38 Mbit/s at the default 2.4 MS/s. Use wired Ethernet or strong Wi-Fi.
+- **Bandwidth:** the stream takes 16 bits per sample: 4 Mbit/s at 0.25 MS/s, 16 at the default 1 MS/s, 38 at 2.4 MS/s. The rate is also the width of spectrum you see. AetherSDR sets it, so `rtl_tcp`'s own `-s` option has no effect.
 - **One program at a time:** the server accepts a single client.
 - **Several dongles** on one computer: run one server per dongle, each on its own port, and save a connection for each.
 - **Settings** are saved per address and port, because `rtl_tcp` does not report the dongle's serial number. **Device serial:** shows that address.
 - **Controls are not confirmed by the dongle.** `rtl_tcp` never replies to a command, so a value shown as applied was delivered to the server.
+- **Delay:** AetherSDR holds a short reserve of samples to ride over network gaps, so audio runs about a quarter second behind at 2.4 MS/s and up to three quarters at 0.25 MS/s.
 - Each retune of the capture skips a fraction of a second of samples that were already on their way. Tuning a slice inside the capture does not.
 
 ## Using an RTL-SDR
@@ -147,11 +149,16 @@ Frequency, mode, passband, sample rate and RF gain are saved per dongle, keyed b
 1. **No RTL-SDR server answered**: check the address and port, that `rtl_tcp` was started with `-a 0.0.0.0` (without it, only its own computer can connect), and that its firewall allows the port.
 2. **Accepted the connection but did not answer**: another program is probably using the server. Close it, or restart `rtl_tcp`.
 
+### A network dongle takes several seconds to connect
+
+`rtl_tcp` looks up this computer's name before it answers. On a network with no local name service that takes 5 seconds or more. To avoid the wait, add this computer's address and any name to `/etc/hosts` on the server.
+
 ### Audio from a network dongle breaks up
 
 The network is not keeping up with the stream.
 
-1. Move the server or this computer from Wi-Fi to Ethernet.
+1. Reconnect with a lower **Sample rate:**.
+2. Move the server or this computer from Wi-Fi to Ethernet.
 
 ### The app closes during an RTL retune or disconnect
 

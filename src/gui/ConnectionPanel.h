@@ -291,6 +291,7 @@ private:
     // Interactive/automation attempts are silent once the startup probe ends.
     void reportStartupProbeFailure(const QString& reason, bool needsInput = false);
     // An rtl_tcp server admits one client, so the connect is the probe.
+    void selectRtlServerSettings(const QJsonObject& rtl);
     void connectRtlServer(const QString& host, const RadioBindSettings& bindSettings);
     void handleHl2ProbeResult(Hl2ProbeResult probe, const QString& ip);
     void finishManualProbe(const RadioInfo& info, bool routedOnly = false,
@@ -474,6 +475,8 @@ private:
     // The rtl_tcp server's TCP port. Shown only for family "rtl".
     QWidget*     m_manualRtlPortRow{nullptr};
     QSpinBox*    m_manualRtlPortSpin{nullptr};
+    QWidget*     m_manualRtlRateRow{nullptr};
+    QComboBox*   m_manualRtlRateCombo{nullptr};
     // The hex entry's own row, shown only for "Custom...". Separate from the
     // combo's row so the two can be hidden independently — the label column is
     // measured across hidden rows too, so revealing this one does not move the

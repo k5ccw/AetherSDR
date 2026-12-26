@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/backends/rtl/RtlSdrWorker.h"
+#include "core/backends/rtl/RtlTcpPacer.h"
 #include "core/backends/rtl/RtlTcpProtocol.h"
 
 #include <QHostAddress>
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 class QTcpSocket;
 
@@ -56,6 +58,7 @@ private:
     // Samples already in flight when a control changes still carry the old
     // tuning. One default server transfer (256 KiB) is 55 ms at 2.4 MS/s.
     static constexpr int kSettleMs = 60;
+    static constexpr std::int64_t kRingSeconds = 2;
 
     bool send(tcp::Command command, std::int64_t value);
 
@@ -65,9 +68,16 @@ private:
     std::atomic<bool> m_cancel{false};
     // Unset until sent: a previous client may have left any value behind.
     std::array<std::optional<std::int64_t>, 6> m_sent;
-    // Partial block kept across cancellation, so I and Q never swap.
-    std::array<std::uint8_t, 16384> m_block{};
-    std::size_t m_fill = 0;
+    // Moves waiting bytes into the ring. False once the server is gone.
+    bool receive();
+    void dropFrontBlock();
+
+    // Ring of whole blocks. A partial block survives cancellation and retuning,
+    // so I and Q never swap.
+    std::vector<std::uint8_t> m_ring;
+    std::size_t m_front = 0;
+    std::size_t m_backlog = 0;
+    RtlTcpPacer m_pacer;
     std::size_t m_discardBlocks = 0;
 };
 
@@ -89,7 +99,9 @@ signals:
     void failed(const QString& message);
 
 private:
-    static constexpr int kDialTimeoutMs = 4000;
+    // rtl_tcp looks up the client's name before it sends the greeting. With no
+    // reverse DNS that lookup alone takes 5 to 10 seconds.
+    static constexpr int kDialTimeoutMs = 15000;
     void readGreeting();
     void fail(const QString& message);
 

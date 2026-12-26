@@ -1193,6 +1193,18 @@ ConnectionPanel::ConnectionPanel(QWidget* parent, RemoteDiscovery remoteDiscover
     m_manualRtlPortSpin->setValue(RtlTcpEndpoint::kDefaultPort);
     m_manualRtlPortRow = addManualRow(QStringLiteral("Server port:"), m_manualRtlPortSpin);
 
+    m_manualRtlRateCombo = new QComboBox(manualGroup);
+    m_manualRtlRateCombo->setObjectName(QStringLiteral("connectionManualRtlRate"));
+    m_manualRtlRateCombo->setAccessibleName(tr("RTL-SDR sample rate"));
+    m_manualRtlRateCombo->setAccessibleDescription(
+        tr("Width of spectrum to stream. A lower rate needs less network speed."));
+    for (const quint32 rateHz : RtlTcpEndpoint::kSampleRatesHz) {
+        m_manualRtlRateCombo->addItem(tr("%1 MS/s (%2 Mbit/s)")
+            .arg(rateHz / 1e6).arg(qRound(rateHz * 16 / 1e6)), rateHz);
+    }
+    m_manualRtlRateRow = addManualRow(QStringLiteral("Sample rate:"), m_manualRtlRateCombo);
+    selectRtlServerSettings({});
+
     // CI-V is addressed: a radio on 0xA2 ignores frames to 0xA4, which looks like
     // "no scope, no TX" rather than "wrong address". Mostly a display: connect
     // asks the radio for its address (broadcast 0x19 0x00), so this names the
@@ -2886,8 +2898,7 @@ void ConnectionPanel::applySavedSourceSelection(const QString& ip, bool restoreF
         syncIcomPortCustomRow();
     }
     if (restoreFamily && familyFromProfile(profile) == QLatin1String(kFamilyRtl)) {
-        const int port = profile.value("rtl").toObject().value("port").toInt();
-        m_manualRtlPortSpin->setValue(port > 0 && port <= 65535 ? port : RtlTcpEndpoint::kDefaultPort);
+        selectRtlServerSettings(profile.value("rtl").toObject());
     }
 
     RadioBindSettings settings = bindSettingsFromProfile(profile);
@@ -3116,6 +3127,9 @@ void ConnectionPanel::updateManualFamilyHints()
     if (m_manualRtlPortRow) {
         m_manualRtlPortRow->setVisible(rtl);
     }
+    if (m_manualRtlRateRow) {
+        m_manualRtlRateRow->setVisible(rtl);
+    }
 
     if (icom) {
         // Fill from settings, and read the password out of the keychain — which
@@ -3272,7 +3286,8 @@ QJsonObject ConnectionPanel::saveManualProfile(const QString& targetIp,
         profile["schema_version"] = 2;
     }
     if (currentManualFamily() == QLatin1String(kFamilyRtl)) {
-        profile["rtl"] = QJsonObject{{"port", m_manualRtlPortSpin->value()}};
+        profile["rtl"] = QJsonObject{{"port", m_manualRtlPortSpin->value()},
+            {"sample_rate", m_manualRtlRateCombo->currentData().toInt()}};
     }
 
     profiles[targetIp] = profile;
@@ -3790,6 +3805,16 @@ void ConnectionPanel::probeRadio(const QString& ip, bool restoreSavedFamily)
     probeFlexRadio(trimmedIp, flexBind);
 }
 
+void ConnectionPanel::selectRtlServerSettings(const QJsonObject& rtl)
+{
+    const int port = rtl.value("port").toInt();
+    m_manualRtlPortSpin->setValue(port > 0 && port <= 65535 ? port : RtlTcpEndpoint::kDefaultPort);
+    const int saved = m_manualRtlRateCombo->findData(
+        static_cast<quint32>(std::max(0, rtl.value("sample_rate").toInt())));
+    m_manualRtlRateCombo->setCurrentIndex(saved >= 0 ? saved
+        : m_manualRtlRateCombo->findData(RtlTcpEndpoint::kDefaultSampleRateHz));
+}
+
 void ConnectionPanel::connectRtlServer(const QString& host, const RadioBindSettings& bindSettings)
 {
     resetManualConnectButton();
@@ -3804,6 +3829,7 @@ void ConnectionPanel::connectRtlServer(const QString& host, const RadioBindSetti
     info.address = QHostAddress(target);
     info.hostname = info.address.isNull() ? target : QString();
     info.port = static_cast<quint16>(m_manualRtlPortSpin->value());
+    info.requestedSampleRateHz = m_manualRtlRateCombo->currentData().toUInt();
     info.model = tr("RTL-SDR (network)");
     info.name = info.model;
     info.nickname = info.model;
@@ -5623,10 +5649,10 @@ void ConnectionPanel::restoreWorkspaceManual(const QJsonObject& path)
     m_manualIpEdit->setText(path.value("host").toString());
     applySavedSourceSelection(path.value("host").toString(), true);
     setManualFamily(path.value("family").toString());
-    // One computer can serve several dongles, so the port comes from this
+    // One computer can serve several dongles, so these come from this
     // connection rather than from whichever saved one shares its host.
-    const int rtlPort = path.value("route").toObject().value("rtl").toObject().value("port").toInt();
-    if (rtlPort > 0 && rtlPort <= 65535) { m_manualRtlPortSpin->setValue(rtlPort); }
+    const QJsonObject rtl = path.value("route").toObject().value("rtl").toObject();
+    if (!rtl.isEmpty()) { selectRtlServerSettings(rtl); }
     updateManualFamilyHints();
     const int civIndex = m_manualIcomCivCombo->findData(path.value("civ").toString());
     if (civIndex >= 0) { m_manualIcomCivCombo->setCurrentIndex(civIndex); }

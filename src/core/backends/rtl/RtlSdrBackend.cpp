@@ -500,6 +500,13 @@ void RtlSdrBackend::connectServer(const RadioConnectRequest& request)
     // The caller's identity already chose the settings scope; keep it.
     const QString identity = request.serialIdentity.reportedSerial.isEmpty()
         ? RtlTcpEndpoint::identity(request.host, port) : request.serialIdentity.reportedSerial;
+    if (const uint32_t chosenHz = request.params.value(QStringLiteral("sampleRateHz")).toUInt()) {
+        // A capture narrower than the remembered one may leave the saved
+        // receiver outside it, so the restore must move the capture to it.
+        const uint32_t rate = clampSampleRate(chosenHz);
+        m_restoreFollowsSlice = m_restoreFollowsSlice || rate < m_sampleRateHz;
+        m_sampleRateHz = rate;
+    }
     m_dial = std::make_unique<RtlTcpDial>();
     m_connecting = true;
     // Both handlers retire the dial from inside its own signal.
