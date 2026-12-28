@@ -4,6 +4,7 @@
 // panFollowVfo()/revealFrequencyIfNeeded().
 
 #include "MainWindow.h"
+#include "models/CquamModel.h"
 #include "core/ThemeManager.h"
 #include "ControlAvailabilityRegistry.h"
 #include "HGauge.h"
@@ -42,6 +43,7 @@
 #include "ReceiveCaptureAction.h"
 #include "PanadapterMessageOverlay.h"
 #include "PanadapterStack.h"
+#include "RadioMessagePresenter.h"
 #include "RadioSetupDialog.h"
 #include "GpsLocationDialog.h"
 #include "RxApplet.h"
@@ -125,6 +127,7 @@ namespace AetherSDR {
 
 void MainWindow::wireStatusBarMessages()
 {
+    m_radioMessagePresenter = new RadioMessagePresenter(this);
     auto* messageOverlay = new StatusBarMessageOverlay(statusBar(), m_panStack);
     connect(this, &MainWindow::agentActivityChanged,
             messageOverlay, &StatusBarMessageOverlay::setAgentActivity);
@@ -2961,6 +2964,10 @@ void MainWindow::onSliceRemoved(int id)
     if (m_adaptiveFilterEngine)
         m_adaptiveFilterEngine->resetSlice(id);
 
+    if (id == m_cquam->sliceId()) {
+        m_cquam->deactivate();
+    }
+
 #ifdef HAVE_RADE
     // If the RADE slice was closed, deactivate RADE
     if (id == m_radeSliceId)
@@ -4515,13 +4522,28 @@ void MainWindow::wirePanadapter(PanadapterApplet* applet)
     // routeRttyDecoderOutput() may already have selected this same applet,
     // and its unchanged-target fast path cannot restore a connection removed
     // by the bulk disconnect above. Every close must persist dismissal (#5353),
-    // and every Mark and Shift choice must reach the slice (#7094, #6968).
+    // every Mark and Shift choice must reach the slice (#7094, #6968), every
+    // decoder choice and decoder setting must reach the decoder, and Stop and
+    // Abort must reach the transmitter.
     connect(applet, &PanadapterApplet::rttyPanelCloseRequested,
             this, &MainWindow::onRttyPanelCloseRequested);
     connect(applet, &PanadapterApplet::rttyMarkHzChanged,
             this, &MainWindow::onRttyDecoderMarkChosen);
     connect(applet, &PanadapterApplet::rttyShiftHzChanged,
             this, &MainWindow::onRttyDecoderShiftChosen);
+    connect(applet, &PanadapterApplet::rttyEngineChanged,
+            this, &MainWindow::selectRttyRxBackend);
+    connect(applet, &PanadapterApplet::rttyOptionsChanged,
+            this, &MainWindow::onRttyOptionsChanged);
+    connect(applet, &PanadapterApplet::rttyModelActionRequested,
+            this, &MainWindow::rttyRxModelAction);
+    connect(applet, &PanadapterApplet::rttyTxStartRequested, this, &MainWindow::onRttyTxStartRequested);
+    connect(applet, &PanadapterApplet::rttyTxStopRequested, this, &MainWindow::onRttyTxStopRequested);
+    connect(applet, &PanadapterApplet::rttyTxAbortRequested, this, &MainWindow::onRttyTxAbortRequested);
+    connect(applet, &PanadapterApplet::rttyTxTyped, this, &MainWindow::onRttyTxTyped);
+    connect(applet, &PanadapterApplet::rttyTxBackspace, this, &MainWindow::onRttyTxBackspace);
+    connect(applet, &PanadapterApplet::rttyTxTextReplaced, this, &MainWindow::onRttyTxTextReplaced);
+    connect(applet, &PanadapterApplet::rttyTxConfigChanged, this, &MainWindow::onRttyTxConfigChanged);
     // A callsign picked in the CW text becomes the DX call for CWX macros.
     connect(applet, &PanadapterApplet::cwCallsignPicked, this,
             [this](const QString& call) { m_radioModel.cwxModel().setDxCall(call); });
@@ -6678,6 +6700,10 @@ void MainWindow::wireVfoWidget(VfoWidget* w, SliceModel* s)
     });
     connect(s, &SliceModel::modeChanged, this, [this, s](const QString&) {
         updateKiwiSdrVirtualTrackingForSlice(s);
+        // Carries the slice's CW state to its Kiwi source's NNR. Settings
+        // only: a mode change must not re-enable or re-create a source that
+        // KiwiSdrManager disabled or removed (see refreshKiwiSdrVirtualAudioControls).
+        updateKiwiSdrVirtualAudioControlsForSlice(s, /*includeEnable=*/false);
     });
     connect(s, &SliceModel::filterChanged, this, [this, s](int, int) {
         updateKiwiSdrVirtualTrackingForSlice(s);
@@ -6703,6 +6729,11 @@ void MainWindow::wireVfoWidget(VfoWidget* w, SliceModel* s)
     connect(s, &SliceModel::audioMuteChanged, this, [this, s](bool) {
         updateKiwiSdrVirtualAudioControlsForSlice(s);
         syncFlexRxPanToAudioEngine();
+        updateAetherDspModePolicy();
+    });
+    // A KiwiSDR source taking over or releasing the slice's audio moves it
+    // into or out of the radio's mixed stream.
+    connect(s, &SliceModel::externalReceiveReplacementChanged, this, [this](bool) {
         updateAetherDspModePolicy();
     });
     connect(s, &SliceModel::audioPanChanged, this, [this, s](int) {
@@ -6935,6 +6966,10 @@ void MainWindow::wireVfoWidget(VfoWidget* w, SliceModel* s)
         else if (sliceId == m_radeSliceId) deactivateRADE();
     });
 #endif
+
+    connect(w, &VfoWidget::cquamToggled, this, [this](bool on, int sliceId) {
+        m_cquam->setForSlice(sliceId, on);
+    });
 
     // WFM is toggled from the spectrum overlay DAX menu (wired in the per-pan
     // setup beside daxIqChannelChanged), not the flag — no connect here. (#3853)

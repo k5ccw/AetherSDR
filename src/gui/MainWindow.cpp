@@ -9,6 +9,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "MainWindow.h"
+#include "models/CquamModel.h"
 #include <utility>
 #include "core/AppActivity.h"
 #include "core/backends/AutoRfGainControl.h"
@@ -122,6 +123,7 @@
 #include "TciApplet.h"
 #include "DaxIqApplet.h"
 #include "AntennaGeniusApplet.h"
+#include "AntennaGeniusSetupDialog.h"
 #include "ShackSwitchApplet.h"
 #include "RadioSetupDialog.h"
 #include "MicInputLevelController.h"
@@ -136,6 +138,7 @@
 #include "MemoryCommands.h"
 #include "MemoryDialog.h"
 #include "RadioHealthDialog.h"
+#include "RadioMessagePresenter.h"
 #include "SwrSweepLicenseDialog.h"
 #include "DxClusterDialog.h"
 #ifdef HAVE_WEBSOCKETS
@@ -1226,6 +1229,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     m_audioThread->setObjectName("AudioEngine");
     m_audio = new AudioEngine;  // no parent — will be moved to thread
+    wireCquam();   // before anything that can reach m_cquam
     m_audio->setRxBoost(
         AppSettings::instance().value("AudioBoost", "False").toString() == "True");
     m_audio->setRxOutputTrimDb(
@@ -1361,6 +1365,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_outputRouter->addFollower(m_finalMonitor);
     m_outputRouter->addFollower(m_qsoRecorder);
     wireLocalVoiceKeyer();
+    wireRttyTransmit();
 
     // Wire the Quindar tone coordinator (#2262).  TransmitModel needs
     // the DSP module (to drive intro/outro phases) and a TX-mode
@@ -1404,11 +1409,9 @@ MainWindow::MainWindow(QWidget* parent)
     connect(&m_radioModel, &RadioModel::txFilterBlockingAudio,
             this, [this](const QString& title, const QString& detail,
                          const QString& panId) {
-                if (!panId.trimmed().isEmpty() && m_panStack) {
-                    if (SpectrumWidget* sw = m_panStack->spectrum(panId.trimmed())) {
-                        sw->showTxFilterNotification(title, detail, 8000);
-                        return;
-                    }
+                if (SpectrumWidget* sw = spectrumForPanIdOrTxSlice(panId)) {
+                    sw->showTxFilterNotification(title, detail, 8000);
+                    return;
                 }
                 statusBar()->showMessage(title + QStringLiteral(" - ") + detail, 8000);
             });
@@ -2142,6 +2145,19 @@ MainWindow::MainWindow(QWidget* parent)
     m_appletPanel->agApplet()->setModel(&m_antennaGenius);
     m_appletPanel->ssApplet()->setModel(&m_antennaGenius);
 
+    // Gear in the AG applet's title bar: the same window as Radio Setup's AG Setup….
+    QPushButton* const agSettings = m_appletPanel->agSettingsButton();
+    connect(agSettings, &QPushButton::clicked, this, [this]() {
+        AntennaGeniusSetupDialog::open(&m_antennaGenius, this);
+    });
+    const auto updateAgSettings = [this, agSettings]() {
+        AntennaGeniusSetupDialog::updateOpener(agSettings, m_antennaGenius.isConnected()
+            && !AntennaGeniusModel::isShackSwitch(m_antennaGenius.connectedDevice()));
+    };
+    connect(&m_antennaGenius, &AntennaGeniusModel::connected, this, updateAgSettings);
+    connect(&m_antennaGenius, &AntennaGeniusModel::disconnected, this, updateAgSettings);
+    updateAgSettings();
+
     connect(&m_antennaGenius, &AntennaGeniusModel::deviceDiscovered,
             this, [this](const AgDeviceInfo& info) {
         const bool isSS = AntennaGeniusModel::isShackSwitch(info);
@@ -2756,6 +2772,7 @@ MainWindow::~MainWindow()
         m_cwxLocalKeyer.reset();
     }
 
+    m_cquam->deactivate();
 #ifdef HAVE_RADE
     if (m_radeSliceId >= 0)
         deactivateRADE();
@@ -4656,6 +4673,9 @@ void MainWindow::closeEvent(QCloseEvent* event)
     }
 
     m_discovery.stopListening();
+
+    // Before the socket closes, so C-QUAM's audio_mute restore reaches the radio.
+    m_cquam->deactivate();
 
 #ifdef HAVE_RADE
     // Deactivate RADE before disconnecting so the mute-restore command
@@ -7695,36 +7715,11 @@ void MainWindow::onRadioMessage(const QString& text, MessageSeverity severity)
     // toast instead of a modal popup so the operator notices without an
     // interruptive dialog.  Interlock M-messages are log-only here because
     // the interlock status path already surfaces actionable TX blocks over
-    // the panadapter/waterfall.  Other warnings, errors, and fatals are
+    // the panadapter/waterfall.  Tuner power-limit warnings are state changes
+    // and use the status bar.  Other warnings, errors, and fatals are
     // user-actionable and continue to surface as modal QMessageBox to preserve
     // PR #2771's intent for FreeDV/ATU conflicts.  See #2785 for context.
-    const bool interlockMessage = text.contains(QStringLiteral("interlock"),
-                                                Qt::CaseInsensitive);
-    switch (severity) {
-    case MessageSeverity::Info:
-        qCInfo(lcGui) << "Radio M-message [Info]:" << text;
-        if (statusBar())
-            statusBar()->showMessage(text, 5000);
-        break;
-    case MessageSeverity::Warning:
-        qCWarning(lcGui) << "Radio M-message [Warning]:" << text;
-        if (interlockMessage)
-            break;
-        FramelessMessageBox::warning(this, tr("Radio"), text);
-        break;
-    case MessageSeverity::Error:
-        qCCritical(lcGui) << "Radio M-message [Error]:" << text;
-        if (interlockMessage)
-            break;
-        FramelessMessageBox::critical(this, tr("Radio — Error"), text);
-        break;
-    case MessageSeverity::Fatal:
-        qCCritical(lcGui) << "Radio M-message [Fatal]:" << text;
-        if (interlockMessage)
-            break;
-        FramelessMessageBox::critical(this, tr("Radio — Fatal"), text);
-        break;
-    }
+    m_radioMessagePresenter->present(text, severity);
 }
 
 void MainWindow::setPanadapterConnectionAnimation(bool visible, const QString& label)
@@ -11049,14 +11044,11 @@ SpectrumWidget* MainWindow::spectrumForSlice(SliceModel* s) const
     return spectrum();  // fallback to active pan
 }
 
-void MainWindow::showPanadapterInterlockNotification(const QString& message,
-                                                     const QString& key,
-                                                     const QString& panId)
+SpectrumWidget* MainWindow::spectrumForPanIdOrTxSlice(const QString& panId) const
 {
     if (!panId.trimmed().isEmpty() && m_panStack) {
         if (SpectrumWidget* sw = m_panStack->spectrum(panId.trimmed())) {
-            sw->showInterlockNotification(message, key, 5000);
-            return;
+            return sw;
         }
     }
 
@@ -11070,7 +11062,14 @@ void MainWindow::showPanadapterInterlockNotification(const QString& message,
     if (!target)
         target = activeSlice();
 
-    if (auto* sw = spectrumForSlice(target))
+    return spectrumForSlice(target);
+}
+
+void MainWindow::showPanadapterInterlockNotification(const QString& message,
+                                                     const QString& key,
+                                                     const QString& panId)
+{
+    if (auto* sw = spectrumForPanIdOrTxSlice(panId))
         sw->showInterlockNotification(message, key, 5000);
 }
 
