@@ -21,6 +21,7 @@ struct RtlTcpEndpoint {
     {
         return QStringLiteral("tcp:%1:%2").arg(host.toLower()).arg(port);
     }
+    static bool isIdentity(const QString& serial) { return serial.startsWith(QLatin1String("tcp:")); }
 };
 
 } // namespace AetherSDR

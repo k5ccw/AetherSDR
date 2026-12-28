@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -48,6 +49,35 @@ inline std::optional<Greeting> parseGreeting(std::span<const std::uint8_t> bytes
     }
     return Greeting{readBigEndian(bytes.subspan<4, 4>()), readBigEndian(bytes.subspan<8, 4>())};
 }
+
+// Collects a greeting that may arrive in pieces, and refuses another protocol
+// at the first byte that differs instead of waiting for twelve.
+class GreetingReader {
+public:
+    enum class State { Incomplete, Refused, Complete };
+
+    std::size_t missing() const { return kGreetingSize - m_size; }
+    State add(std::span<const std::uint8_t> bytes)
+    {
+        const std::size_t count = std::min(bytes.size(), missing());
+        std::copy_n(bytes.begin(), count, m_bytes.begin() + std::ptrdiff_t(m_size));
+        m_size += count;
+        constexpr std::array<std::uint8_t, 4> kMagic{'R', 'T', 'L', '0'};
+        const std::size_t checked = std::min(m_size, kMagic.size());
+        if (!std::equal(m_bytes.begin(), m_bytes.begin() + std::ptrdiff_t(checked), kMagic.begin())) {
+            return State::Refused;
+        }
+        return m_size == kGreetingSize ? State::Complete : State::Incomplete;
+    }
+    std::optional<Greeting> greeting() const
+    {
+        return parseGreeting(std::span(m_bytes).first(m_size));
+    }
+
+private:
+    std::array<std::uint8_t, kGreetingSize> m_bytes{};
+    std::size_t m_size = 0;
+};
 
 // Signed parameters (ppm, gain) travel as their two's-complement bits.
 constexpr std::array<std::uint8_t, kCommandSize> encodeCommand(Command command, std::int64_t value)

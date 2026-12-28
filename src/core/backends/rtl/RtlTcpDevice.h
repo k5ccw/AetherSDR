@@ -3,7 +3,9 @@
 #include "core/backends/rtl/RtlSdrWorker.h"
 #include "core/backends/rtl/RtlTcpPacer.h"
 #include "core/backends/rtl/RtlTcpProtocol.h"
+#include "core/backends/rtl/RtlTcpStreamClock.h"
 
+#include <QElapsedTimer>
 #include <QHostAddress>
 #include <QObject>
 #include <QString>
@@ -26,10 +28,12 @@ class RtlTcpLink {
 public:
     virtual ~RtlTcpLink() = default;
     virtual void attach(QThread* reader) = 0;
-    virtual bool write(const std::uint8_t* bytes, std::size_t size) = 0;
+    // Returns within timeoutMs. False when the bytes have not all left.
+    virtual bool write(const std::uint8_t* bytes, std::size_t size, int timeoutMs) = 0;
     // Bytes read, 0 when none are waiting, -1 once the server is gone.
     virtual qint64 read(std::uint8_t* bytes, std::size_t size) = 0;
     virtual void waitReadable(int timeoutMs) = 0;
+    virtual std::int64_t nowNs() const = 0;
 };
 
 // A dongle behind an rtl_tcp server, driven by the same worker as a USB one.
@@ -42,7 +46,7 @@ public:
     enum ReadResult { Cancelled = 0, ServerGone = -1, Stalled = -2 };
 
     RtlTcpDevice(std::unique_ptr<RtlTcpLink> link, const tcp::Greeting& greeting,
-                 int stallTimeoutMs = kStallTimeoutMs);
+                 int commandDelayMs = kCommandDelayMs);
 
     bool set(T::Control control, std::int64_t value) override;
     std::optional<T::Hardware> read() override;
@@ -52,19 +56,29 @@ public:
     void attachReader(QThread* reader) override;
     void releaseReader() override { m_link.reset(); }
     QString readErrorText(int result) const override;
+    RtlLinkStatus linkStatus() const override;
+
+    static constexpr int kStallTimeoutMs = 5000;
+    // Allowance for a command to reach the server and the tuner to settle, on
+    // top of the network's own round trip.
+    static constexpr int kCommandDelayMs = 150;
+    // For every command between two reads together. The worker gives up on its
+    // thread after about 5 s, and one change can send a dozen commands.
+    static constexpr int kWriteBudgetMs = 1000;
+    // Longest wait for the queue of a new connection or sample rate to drain.
+    static constexpr int kMaxDrainMs = 6000;
 
 private:
-    static constexpr int kStallTimeoutMs = 5000;
-    // Samples already in flight when a control changes still carry the old
-    // tuning. One default server transfer (256 KiB) is 55 ms at 2.4 MS/s.
-    static constexpr int kSettleMs = 60;
     static constexpr std::int64_t kRingSeconds = 2;
 
     bool send(tcp::Command command, std::int64_t value);
+    // Everything sampled before the last command took effect is old.
+    void updateKeepFrom();
+    std::uint64_t frontPosition() const { return m_received - m_backlog; }
 
     std::unique_ptr<RtlTcpLink> m_link;
     tcp::Greeting m_greeting;
-    int m_stallTimeoutMs;
+    int m_commandDelayMs;
     std::atomic<bool> m_cancel{false};
     // Unset until sent: a previous client may have left any value behind.
     std::array<std::optional<std::int64_t>, 6> m_sent;
@@ -78,7 +92,19 @@ private:
     std::size_t m_front = 0;
     std::size_t m_backlog = 0;
     RtlTcpPacer m_pacer;
-    std::size_t m_discardBlocks = 0;
+
+    std::uint64_t m_received = 0;
+    std::uint64_t m_keepFrom = 0;
+    std::int64_t m_lastCommandNs = 0;
+    std::int64_t m_settleStartNs = 0;
+    bool m_settling = false;
+    std::int64_t m_writeBudgetNs = std::int64_t(kWriteBudgetMs) * 1'000'000;
+    // A command cut short leaves the server out of step; nothing may follow it.
+    bool m_writeFailed = false;
+    RtlTcpStreamClock m_clock;
+    RtlTcpRateCheck m_rateCheck;
+    std::atomic<std::uint32_t> m_measuredRateHz{0};
+    std::atomic<RtlTcpRateCheck::Verdict> m_rateVerdict{RtlTcpRateCheck::Verdict::Unknown};
 };
 
 // Opens the connection and reads the greeting without blocking the owner's
@@ -93,6 +119,8 @@ public:
     void cancel();
     std::unique_ptr<RtlTcpLink> takeLink();
     tcp::Greeting greeting() const { return m_greeting; }
+    // How long after a command its effect can still be on the way.
+    int commandDelayMs() const;
 
 signals:
     void ready();
@@ -107,7 +135,10 @@ private:
 
     std::unique_ptr<QTcpSocket> m_socket;
     QTimer m_timeout;
+    QElapsedTimer m_handshake;
+    qint64 m_roundTripMs = 0;
     QString m_target;
+    tcp::GreetingReader m_reader;
     tcp::Greeting m_greeting;
     quint64 m_attempt = 0;
 };

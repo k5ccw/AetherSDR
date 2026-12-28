@@ -77,6 +77,30 @@ int main(int argc, char** argv)
           && requested->requestedSampleRateHz == 250'000,
           "startup restores the port and sample rate saved with the address");
 
+    // The panel now shows the server on port 1235 at 250 kS/s.
+    ip->setText(QStringLiteral("192.0.2.77"));
+    check(rate->currentData().toUInt() == 1'000'000, "a server never used before starts at the default rate");
+    port->setValue(1234);
+    ip->setText(QStringLiteral("192.0.2.40"));
+    check(rate->currentData().toUInt() == 1'000'000, "another port on the same computer is another server");
+    port->setValue(1235);
+    check(rate->currentData().toUInt() == 250'000, "each server recalls the rate last used with it");
+    rate->setCurrentIndex(rate->findData(2'000'000u));
+    port->setValue(1236);
+    check(rate->currentData().toUInt() == 2'000'000, "a rate the operator chose survives editing the port");
+
+    requested.reset();
+    check(panel.automationConnectFamilies().contains(QStringLiteral("rtl"))
+          && panel.automationConnectByIp(QStringLiteral("192.0.2.40"), QStringLiteral("rtl"), &error)
+          && requested && requested->port == 1235 && requested->requestedSampleRateHz == 250'000,
+          "automation reaches a saved server by address and radio type");
+    requested.reset();
+    check(panel.automationConnectByIp(QStringLiteral("192.0.2.78"), QStringLiteral("rtl"), &error)
+          && requested && requested->port == 1234 && requested->requestedSampleRateHz == 1'000'000,
+          "automation starts a new server at the usual port and default rate");
+    check(!panel.automationConnectByIp(QStringLiteral("192.0.2.40"), QStringLiteral("nosuch"), &error),
+          "an unknown radio type is still refused");
+
     requested.reset();
     check(panel.automationConnectByIp(QStringLiteral("not a host"), QString(), &error)
           && !requested, "an invalid address never becomes a connect request");

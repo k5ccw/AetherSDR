@@ -39,14 +39,15 @@ The dongle can be plugged into another computer, such as a Raspberry Pi at the a
 5. Choose a **Sample rate:** the network can carry.
 6. Click **Connect by IP**.
 
-- **Security:** `rtl_tcp` has no password and no encryption. Use it on your own network or over a VPN; do not forward its port to the internet.
-- **Bandwidth:** the stream takes 16 bits per sample: 4 Mbit/s at 0.25 MS/s, 16 at the default 1 MS/s, 38 at 2.4 MS/s. The rate is also the width of spectrum you see. AetherSDR sets it, so `rtl_tcp`'s own `-s` option has no effect.
+- **Security:** `rtl_tcp` has no password and no encryption. Use it only on a home network or a VPN; do not forward its port to the internet.
+- **Bandwidth:** the stream takes 16 bits per sample: 4 Mbit/s at 0.25 MS/s, 16 at the default 1 MS/s, 38 at 2.4 MS/s. The rate is also the width of spectrum you see. AetherSDR sets it, so `rtl_tcp`'s own `-s` option has no effect. A server you have not used before starts at 1 MS/s; after that, AetherSDR recalls the rate you last used with it.
 - **One program at a time:** the server accepts a single client.
 - **Several dongles** on one computer: run one server per dongle, each on its own port, and save a connection for each.
-- **Settings** are saved per address and port, because `rtl_tcp` does not report the dongle's serial number. **Device serial:** shows that address.
-- **Controls are not confirmed by the dongle.** `rtl_tcp` never replies to a command, so a value shown as applied was delivered to the server.
+- **Settings:** slices and sample rate are saved per address and port. Frequency correction, IQ DC suppression and the receive-meter switch last for the session only, because `rtl_tcp` does not report which dongle it has. **Device serial:** shows the address.
+- **Controls are not confirmed by the dongle.** `rtl_tcp` never replies to a command, so AetherSDR shows a setting once it is sent. The receiver settings page says **Settings sent, not confirmed**, and **Tools → Radio Health...** says **Sent, not confirmed**.
+- **Sample rate check:** AetherSDR measures the rate at which samples arrive and warns if it is not the one you chose. This takes about 16 seconds after connecting.
 - **Delay:** AetherSDR holds a short reserve of samples to ride over network gaps, so audio runs about a quarter second behind at 2.4 MS/s and up to three quarters at 0.25 MS/s.
-- Each retune of the capture skips a fraction of a second of samples that were already on their way. Tuning a slice inside the capture does not.
+- Each retune of the capture is followed by a short silence, about half a second at 2.4 MS/s and a second or more at 0.25 MS/s, while samples from the old frequency are thrown away and the reserve refills. Tuning a slice inside the capture does not.
 
 ## Using an RTL-SDR
 
@@ -124,7 +125,7 @@ AM, SAM, FM, FM-N, analog WFM, USB, LSB, CW and CWR can share the capture in thi
 | **Suppress IQ DC** | Removes the spike at the center of the capture. It also affects a signal right at the capture center, especially an AM or CW carrier. Off by default. |
 | **Enable receive meters** | Enables relative RF meter updates. On by default. |
 
-The page shows the values the dongle actually applied and whether they were saved. Corrections are saved per dongle serial number. A dongle that reports no serial keeps its corrections for the current session only.
+The page shows the values the dongle actually applied and whether they were saved. Corrections are saved per dongle serial number. A dongle that reports no serial, or one on an `rtl_tcp` server, keeps its corrections for the current session only.
 
 ### What is remembered
 
@@ -157,7 +158,7 @@ Frequency, mode, passband, sample rate and RF gain are saved per dongle, keyed b
 
 The network is not keeping up with the stream.
 
-1. Reconnect with a lower **Sample rate:**.
+1. Reconnect with a lower **Sample rate:**. AetherSDR warns when samples arrive more slowly than the rate you chose.
 2. Move the server or this computer from Wi-Fi to Ethernet.
 
 ### The app closes during an RTL retune or disconnect

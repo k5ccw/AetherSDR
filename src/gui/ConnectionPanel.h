@@ -113,6 +113,7 @@ public:
     // IConnectionAutomation — engine-facing connect/disconnect/dialog hook.
     QList<RadioInfo> automationLocalRadios() const override;
     bool automationConnectLocalSerial(const QString& serial, QString* error = nullptr) override;
+    QStringList automationConnectFamilies() const override;
     bool automationConnectByIp(const QString& hostOrIp,
                                const QString& family = QString(),
                                QString* error = nullptr) override;
@@ -292,6 +293,9 @@ private:
     void reportStartupProbeFailure(const QString& reason, bool needsInput = false);
     // An rtl_tcp server admits one client, so the connect is the probe.
     void selectRtlServerSettings(const QJsonObject& rtl);
+    // The rate last used with the entered server, unless the operator has
+    // already chosen one for this connection.
+    void recallRtlRate();
     void connectRtlServer(const QString& host, const RadioBindSettings& bindSettings);
     void handleHl2ProbeResult(Hl2ProbeResult probe, const QString& ip);
     void finishManualProbe(const RadioInfo& info, bool routedOnly = false,
@@ -477,6 +481,7 @@ private:
     QSpinBox*    m_manualRtlPortSpin{nullptr};
     QWidget*     m_manualRtlRateRow{nullptr};
     QComboBox*   m_manualRtlRateCombo{nullptr};
+    bool         m_manualRtlRateChosen{false};
     // The hex entry's own row, shown only for "Custom...". Separate from the
     // combo's row so the two can be hidden independently — the label column is
     // measured across hidden rows too, so revealing this one does not move the

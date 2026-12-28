@@ -1,12 +1,13 @@
 #include "core/backends/rtl/RtlTcpDevice.h"
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
+#include <QDeadlineTimer>
 #include <QNetworkProxy>
 #include <QTcpSocket>
 #include <QThread>
 
 #include <algorithm>
+#include <span>
 #include <utility>
 
 namespace AetherSDR::rtl {
@@ -54,18 +55,22 @@ namespace {
 
 class SocketLink final : public RtlTcpLink {
 public:
-    explicit SocketLink(std::unique_ptr<QTcpSocket> socket) : m_socket(std::move(socket)) {}
+    explicit SocketLink(std::unique_ptr<QTcpSocket> socket) : m_socket(std::move(socket))
+    {
+        m_clock.start();
+    }
 
     void attach(QThread* reader) override { m_socket->moveToThread(reader); }
 
-    bool write(const std::uint8_t* bytes, std::size_t size) override
+    bool write(const std::uint8_t* bytes, std::size_t size, int timeoutMs) override
     {
         if (m_socket->write(reinterpret_cast<const char*>(bytes), qint64(size)) != qint64(size)) {
             return false;
         }
         m_socket->flush();
+        const QDeadlineTimer deadline(timeoutMs);
         while (m_socket->bytesToWrite() > 0) {
-            if (!m_socket->waitForBytesWritten(1000)) { return false; }
+            if (!m_socket->waitForBytesWritten(int(deadline.remainingTime()))) { return false; }
         }
         return m_socket->state() == QAbstractSocket::ConnectedState;
     }
@@ -82,15 +87,18 @@ public:
         m_socket->waitForReadyRead(timeoutMs);
     }
 
+    std::int64_t nowNs() const override { return m_clock.nsecsElapsed(); }
+
 private:
+    QElapsedTimer m_clock;
     std::unique_ptr<QTcpSocket> m_socket;
 };
 
 } // namespace
 
 RtlTcpDevice::RtlTcpDevice(std::unique_ptr<RtlTcpLink> link, const tcp::Greeting& greeting,
-                           int stallTimeoutMs)
-    : m_link(std::move(link)), m_greeting(greeting), m_stallTimeoutMs(stallTimeoutMs)
+                           int commandDelayMs)
+    : m_link(std::move(link)), m_greeting(greeting), m_commandDelayMs(commandDelayMs)
 {
 }
 
@@ -101,8 +109,14 @@ void RtlTcpDevice::attachReader(QThread* reader)
 
 bool RtlTcpDevice::send(tcp::Command command, std::int64_t value)
 {
+    if (!m_link || m_writeFailed) { return false; }
     const auto bytes = tcp::encodeCommand(command, value);
-    return m_link && m_link->write(bytes.data(), bytes.size());
+    const std::int64_t started = m_link->nowNs();
+    m_writeFailed = !m_link->write(bytes.data(), bytes.size(),
+        int(std::max<std::int64_t>(0, m_writeBudgetNs) / 1'000'000));
+    m_lastCommandNs = m_link->nowNs();
+    m_writeBudgetNs -= m_lastCommandNs - started;
+    return !m_writeFailed;
 }
 
 bool RtlTcpDevice::set(T::Control control, std::int64_t value)
@@ -117,7 +131,15 @@ bool RtlTcpDevice::set(T::Control control, std::int64_t value)
         m_sent[std::size_t(T::Control::Center)].reset();
         break;
     case T::Control::SampleRate:
+        // Bytes on the way were sampled at the old rate, so they are dated by
+        // the old clock before a new one starts.
+        if (m_link) { m_lastCommandNs = m_link->nowNs(); }
+        updateKeepFrom();
         delivered = send(tcp::Command::SampleRateHz, value);
+        m_clock.restart(std::uint32_t(value), m_received);
+        m_rateCheck.setRate(std::uint32_t(value));
+        m_measuredRateHz.store(0, std::memory_order_relaxed);
+        m_rateVerdict.store(RtlTcpRateCheck::Verdict::Unknown, std::memory_order_release);
         break;
     case T::Control::Ppm:
         delivered = send(tcp::Command::Ppm, value);
@@ -156,6 +178,19 @@ std::optional<RtlCaptureTransaction::Hardware> RtlTcpDevice::read()
         int(value(T::Control::Gain))};
 }
 
+void RtlTcpDevice::updateKeepFrom()
+{
+    // Every transfer needs time to cross the network, which the clock cannot
+    // tell from a later start. On a link that keeps up, that is less than the
+    // time the dongle needs to fill one.
+    const std::int64_t rate = m_sent[std::size_t(T::Control::SampleRate)].value_or(0);
+    const std::int64_t transferNs = rate > 0
+        ? std::int64_t(RtlTcpPacer::kTransferBytes) * 500'000'000 / rate : 0;
+    const auto position = m_clock.positionAt(
+        m_lastCommandNs + std::int64_t(m_commandDelayMs) * 1'000'000 + transferNs);
+    m_keepFrom = std::max(m_keepFrom, position.value_or(0));
+}
+
 bool RtlTcpDevice::resetBuffer()
 {
     if (!m_link) { return false; }
@@ -169,7 +204,11 @@ bool RtlTcpDevice::resetBuffer()
     m_ring = std::move(ring);
     m_front = 0;
     m_pacer.configure(std::uint32_t(rate));
-    m_discardBlocks = std::size_t(rate * 2 * kSettleMs / 1000 / std::int64_t(kBlock)) + 1;
+    updateKeepFrom();
+    m_settling = true;
+    m_settleStartNs = m_link->nowNs();
+    m_rateCheck.restartWindow();
+    m_writeBudgetNs = std::int64_t(kWriteBudgetMs) * 1'000'000;
     return true;
 }
 
@@ -181,16 +220,24 @@ void RtlTcpDevice::dropFrontBlock()
 
 bool RtlTcpDevice::receive()
 {
-    // A full ring leaves the rest with TCP, which makes the server drop.
+    const std::uint64_t before = m_received;
+    bool alive = true;
     while (m_backlog < m_ring.size()) {
         const std::size_t back = (m_front + m_backlog) % m_ring.size();
         const std::size_t room = std::min(m_ring.size() - back, m_ring.size() - m_backlog);
         const qint64 count = m_link->read(m_ring.data() + back, room);
-        if (count < 0) { return false; }
-        if (count == 0) { break; }
+        if (count < 0) { alive = false; }
+        if (count <= 0) { break; }
         m_backlog += std::size_t(count);
+        m_received += std::uint64_t(count);
     }
-    return true;
+    if (m_received != before) { m_clock.observe(m_received, m_link->nowNs()); }
+    // Two seconds behind: skip ahead rather than stay that late. Leaving the
+    // rest with TCP would also hide a server that sends faster than asked.
+    if (m_backlog == m_ring.size()) {
+        while (m_backlog > m_pacer.startBytes()) { dropFrontBlock(); }
+    }
+    return alive;
 }
 
 int RtlTcpDevice::readAsync(Callback callback, void* context)
@@ -198,28 +245,45 @@ int RtlTcpDevice::readAsync(Callback callback, void* context)
     // A cancel that lands before this point is not lost: the worker repeats it
     // until the read ends, and its callback checks for pending work.
     m_cancel.store(false, std::memory_order_release);
-    if (m_ring.empty()) { return ServerGone; }
+    if (!m_link || m_ring.empty()) { return ServerGone; }
     m_pacer.restart();
-    QElapsedTimer clock;
-    clock.start();
-    std::int64_t lastArrivalNs = 0;
+    std::int64_t lastArrivalNs = m_link->nowNs();
     while (!m_cancel.load(std::memory_order_acquire)) {
-        const std::size_t before = m_backlog;
-        if (!m_link || !receive()) { return ServerGone; }
-        const std::int64_t now = clock.nsecsElapsed();
-        if (m_backlog != before) { lastArrivalNs = now; }
-        while (m_discardBlocks > 0 && m_backlog >= RtlTcpPacer::kBlockBytes) {
-            dropFrontBlock();
-            --m_discardBlocks;
+        const std::uint64_t before = m_received;
+        if (!receive()) { return ServerGone; }
+        const std::int64_t now = m_link->nowNs();
+        if (m_received != before) {
+            lastArrivalNs = now;
+            if (!m_settling) {
+                m_rateCheck.observe(m_received, now);
+                m_measuredRateHz.store(m_rateCheck.measuredHz(), std::memory_order_relaxed);
+                m_rateVerdict.store(m_rateCheck.verdict(), std::memory_order_release);
+            }
+        }
+        if (m_settling) {
+            // A late burst can still reveal that more of the backlog is old;
+            // the pacer's reserve gives it time to before anything is played.
+            updateKeepFrom();
+            while (m_backlog >= RtlTcpPacer::kBlockBytes && frontPosition() < m_keepFrom) {
+                dropFrontBlock();
+            }
+            // Bounded: a server that refused the rate and sends faster never
+            // converges. Playing on lets the rate check see and report it.
+            if (!m_clock.converged() && now - m_settleStartNs < std::int64_t(kMaxDrainMs) * 1'000'000
+                && now - lastArrivalNs <= std::int64_t(kStallTimeoutMs) * 1'000'000) {
+                m_link->waitReadable(20);
+                continue;
+            }
         }
         const std::int64_t waitNs = m_pacer.waitNs(m_backlog, now);
         if (waitNs == 0) {
+            m_settling = false;
             callback(m_ring.data() + m_front, std::uint32_t(RtlTcpPacer::kBlockBytes), context);
             dropFrontBlock();
             m_pacer.released(m_backlog, now);
             continue;
         }
-        if (now - lastArrivalNs > std::int64_t(m_stallTimeoutMs) * 1'000'000) { return Stalled; }
+        if (now - lastArrivalNs > std::int64_t(kStallTimeoutMs) * 1'000'000) { return Stalled; }
         m_link->waitReadable(waitNs < 0 ? 20 : int(std::min<std::int64_t>(20, waitNs / 1'000'000 + 1)));
     }
     return Cancelled;
@@ -230,6 +294,17 @@ QString RtlTcpDevice::readErrorText(int result) const
     return result == Stalled
         ? QCoreApplication::translate("RtlTcpDevice", "The RTL-SDR server stopped sending samples")
         : QCoreApplication::translate("RtlTcpDevice", "The RTL-SDR server closed the connection");
+}
+
+RtlLinkStatus RtlTcpDevice::linkStatus() const
+{
+    using Verdict = RtlTcpRateCheck::Verdict;
+    RtlLinkStatus status;
+    status.confirmsSettings = false;
+    const Verdict verdict = m_rateVerdict.load(std::memory_order_acquire);
+    status.rateMismatch = verdict == Verdict::Fast ? 1 : verdict == Verdict::Slow ? -1 : 0;
+    status.measuredRateHz = m_measuredRateHz.load(std::memory_order_relaxed);
+    return status;
 }
 
 RtlTcpDial::RtlTcpDial(QObject* parent) : QObject(parent)
@@ -251,10 +326,16 @@ void RtlTcpDial::start(const QString& host, quint16 port, bool requireBind,
 {
     cancel();
     m_target = QStringLiteral("%1 port %2").arg(host).arg(port);
+    m_reader = {};
+    m_roundTripMs = 0;
     m_socket = std::make_unique<QTcpSocket>();
     m_socket->setProxy(QNetworkProxy::NoProxy);
     m_socket->setReadBufferSize(1 << 20);
     connect(m_socket.get(), &QTcpSocket::readyRead, this, &RtlTcpDial::readGreeting);
+    connect(m_socket.get(), &QTcpSocket::hostFound, this, [this] { m_handshake.start(); });
+    connect(m_socket.get(), &QTcpSocket::connected, this, [this] {
+        m_roundTripMs = m_handshake.isValid() ? m_handshake.elapsed() : 0;
+    });
     connect(m_socket.get(), &QTcpSocket::errorOccurred, this, [this] {
         fail(tr("Could not reach the RTL-SDR server at %1: %2").arg(m_target, m_socket->errorString()));
     });
@@ -290,10 +371,12 @@ void RtlTcpDial::fail(const QString& message)
 
 void RtlTcpDial::readGreeting()
 {
-    if (!m_socket || m_socket->bytesAvailable() < qint64(tcp::kGreetingSize)) { return; }
+    if (!m_socket) { return; }
     std::array<std::uint8_t, tcp::kGreetingSize> bytes{};
-    m_socket->read(reinterpret_cast<char*>(bytes.data()), qint64(bytes.size()));
-    const auto greeting = tcp::parseGreeting(bytes);
+    const qint64 count = m_socket->read(reinterpret_cast<char*>(bytes.data()), qint64(m_reader.missing()));
+    const auto state = m_reader.add(std::span(bytes).first(std::size_t(std::max<qint64>(0, count))));
+    if (state == tcp::GreetingReader::State::Incomplete) { return; }
+    const auto greeting = m_reader.greeting();
     if (!greeting) {
         fail(tr("%1 answered, but it is not an RTL-SDR (rtl_tcp) server.").arg(m_target));
         return;
@@ -307,6 +390,11 @@ void RtlTcpDial::readGreeting()
     QTimer::singleShot(0, this, [this, attempt = m_attempt] {
         if (attempt == m_attempt) { emit ready(); }
     });
+}
+
+int RtlTcpDial::commandDelayMs() const
+{
+    return RtlTcpDevice::kCommandDelayMs + int(std::clamp<qint64>(2 * m_roundTripMs, 0, 500));
 }
 
 std::unique_ptr<RtlTcpLink> RtlTcpDial::takeLink()

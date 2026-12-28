@@ -113,6 +113,8 @@ private:
     RtlCaptureTransaction::Receiver initialReceiver() const;
     void startCapture(std::unique_ptr<RtlSdrWorker> worker);
     void serviceCapture();
+    // Empty when the measured sample rate agrees with the requested one.
+    QString sampleRateWarning() const;
     bool requestCapture(const RtlCaptureTransaction::Desired& desired,
                         const QString& extension = {}, quint64 requestId = 0,
                         bool fromDrag = false);
@@ -228,6 +230,8 @@ private:
     };
     std::array<std::optional<WfmObservationIdentity>, 8> m_wfmLastObservation;
     RtlReceivePipeline::Diagnostics m_diagnostics;
+    RtlLinkStatus m_linkStatus;
+    QString m_sampleRateWarning;
     struct PcmDiagnostics {
         quint64 packets = 0, frames = 0, nonzeroSamples = 0, nonfiniteSamples = 0;
         quint64 discontinuities = 0, queueAgeTotalNs = 0, queueAgeMaxNs = 0;
