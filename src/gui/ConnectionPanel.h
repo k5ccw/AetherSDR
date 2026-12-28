@@ -293,6 +293,9 @@ private:
     void reportStartupProbeFailure(const QString& reason, bool needsInput = false);
     // An rtl_tcp server admits one client, so the connect is the probe.
     void selectRtlServerSettings(const QJsonObject& rtl);
+    // `saved` with the rate last used with that server. Saved connections name
+    // a server by host and port; only the per-address profile holds its rate.
+    static QJsonObject withLastRtlRate(const QString& host, QJsonObject saved);
     // The rate last used with the entered server, unless the operator has
     // already chosen one for this connection.
     void recallRtlRate();

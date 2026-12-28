@@ -1,10 +1,13 @@
 // Socket-free: choosing an rtl_tcp server on the Connect by IP page. Stops at
 // the connect request, which is where the backend takes over.
 #include "TestSettingsProfile.h"
+#include "core/AppSettings.h"
 #include "gui/ConnectionPanel.h"
 
 #include <QApplication>
 #include <QComboBox>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QLineEdit>
 #include <QSpinBox>
 #include <cstdio>
@@ -28,7 +31,10 @@ int main(int argc, char** argv)
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
     QApplication app(argc, argv);
 
+    AppSettings::instance().load();     // the saved connections need it
+
     ConnectionPanel panel;
+    check(!panel.workspaceSnapshot().isEmpty(), "the list of saved connections is available");
     auto* type = panel.findChild<QComboBox*>(QStringLiteral("connectionManualRadioType"));
     auto* ip = panel.findChild<QLineEdit*>(QStringLiteral("connectionManualIp"));
     auto* port = panel.findChild<QSpinBox*>(QStringLiteral("connectionManualRtlPort"));
@@ -104,6 +110,46 @@ int main(int argc, char** argv)
     requested.reset();
     check(panel.automationConnectByIp(QStringLiteral("not a host"), QString(), &error)
           && !requested, "an invalid address never becomes a connect request");
+
+    // Two sessions with one server at different rates, then a restart.
+    const QString shack = QStringLiteral("192.0.2.90");
+    const auto connectAt = [&](quint32 hz) {
+        panel.rememberSuccessfulTarget({});     // the previous session is over
+        ip->setText(shack);
+        type->setCurrentIndex(type->findData(QStringLiteral("rtl")));
+        port->setValue(1234);
+        rate->setCurrentIndex(rate->findData(hz));
+        requested.reset();
+        return panel.automationConnectByIp(shack, QString(), &error)
+            && requested && requested->requestedSampleRateHz == hz;
+    };
+    check(connectAt(2'400'000) && connectAt(1'000'000), "the same server is used at two rates");
+    {
+        ConnectionPanel restarted;
+        std::optional<RadioInfo> resumed;
+        QObject::connect(&restarted, &ConnectionPanel::connectRequested, &restarted,
+                         [&resumed](const RadioInfo& info) { resumed = info; });
+        QObject::connect(&restarted, &ConnectionPanel::routedRadioFound, &restarted,
+                         [&resumed](const RadioInfo& info) { resumed = info; });
+        restarted.probeRadio(shack, /*restoreSavedFamily=*/true);
+        check(resumed && resumed->port == 1234 && resumed->requestedSampleRateHz == 1'000'000,
+              "a restart resumes at the rate last used, not the first one saved");
+
+        int copies = 0;
+        for (const QJsonValue& value : restarted.connectionTargets()) {
+            QJsonObject target = value.toObject();
+            for (const QJsonValue& path : target.value("paths").toArray()) {
+                if (path.toObject().value("host").toString() != shack) { continue; }
+                ++copies;
+                target["path"] = path;
+                resumed.reset();
+                restarted.connectTarget(target);
+                check(resumed && resumed->port == 1234 && resumed->requestedSampleRateHz == 1'000'000,
+                      "the saved connection uses the rate last used");
+            }
+        }
+        check(copies == 1, "another rate does not save the same server twice");
+    }
 
     std::printf("%s connection_panel_rtl_server_test\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;

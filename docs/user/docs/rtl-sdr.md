@@ -125,7 +125,7 @@ AM, SAM, FM, FM-N, analog WFM, USB, LSB, CW and CWR can share the capture in thi
 | **Suppress IQ DC** | Removes the spike at the center of the capture. It also affects a signal right at the capture center, especially an AM or CW carrier. Off by default. |
 | **Enable receive meters** | Enables relative RF meter updates. On by default. |
 
-The page shows the values the dongle actually applied and whether they were saved. Corrections are saved per dongle serial number. A dongle that reports no serial, or one on an `rtl_tcp` server, keeps its corrections for the current session only.
+The page shows the values the dongle actually applied, or for an `rtl_tcp` server the values sent to it, and whether they were saved. Corrections are saved per dongle serial number. A dongle that reports no serial, or one on an `rtl_tcp` server, keeps its corrections for the current session only.
 
 ### What is remembered
 

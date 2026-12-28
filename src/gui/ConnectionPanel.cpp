@@ -2912,7 +2912,11 @@ void ConnectionPanel::applySavedSourceSelection(const QString& ip, bool restoreF
         syncIcomPortCustomRow();
     }
     if (restoreFamily && familyFromProfile(profile) == QLatin1String(kFamilyRtl)) {
-        selectRtlServerSettings(profile.value("rtl").toObject());
+        // The address alone was chosen, so it is the server last used there.
+        const QJsonObject last = loadRoutedProfiles().value(normalizeManualIp(trimmedIp))
+            .toObject().value("rtl").toObject();
+        selectRtlServerSettings(withLastRtlRate(trimmedIp,
+            last.isEmpty() ? profile.value("rtl").toObject() : last));
     }
 
     RadioBindSettings settings = bindSettingsFromProfile(profile);
@@ -3313,8 +3317,12 @@ QJsonObject ConnectionPanel::saveManualProfile(const QString& targetIp,
     saveRoutedProfiles(profiles);
     if (rememberWorkspace && !m_workspace.isEmpty()) {
         QJsonObject connection = manualWorkspaceConnection(targetIp);
+        if (profile.contains("rtl")) {
+            profile["rtl"] = QJsonObject{{"port", profile.value("rtl").toObject().value("port")}};
+        }
         connection["route"] = profile;
-        storeWorkspaceConnection(connection, m_pendingWorkspaceStation, WorkspaceSave::Edit);
+        const QString stored = storeWorkspaceConnection(connection, m_pendingWorkspaceStation, WorkspaceSave::Edit);
+        if (profile.contains("rtl") && !stored.isEmpty()) { m_pendingWorkspaceConnection = stored; }
     }
     return profile;
 }
@@ -3840,10 +3848,15 @@ void ConnectionPanel::selectRtlServerSettings(const QJsonObject& rtl)
 void ConnectionPanel::recallRtlRate()
 {
     if (m_manualRtlRateChosen) { return; }
-    const QJsonObject rates = loadRoutedProfiles().value(normalizeManualIp(m_manualIpEdit->text()))
-        .toObject().value("rtl").toObject().value("rates").toObject();
-    const int port = m_manualRtlPortSpin->value();
-    selectRtlServerSettings({{"port", port}, {"sample_rate", rates.value(QString::number(port))}});
+    selectRtlServerSettings(withLastRtlRate(m_manualIpEdit->text(), {{"port", m_manualRtlPortSpin->value()}}));
+}
+
+QJsonObject ConnectionPanel::withLastRtlRate(const QString& host, QJsonObject saved)
+{
+    const QJsonValue rate = loadRoutedProfiles().value(normalizeManualIp(host)).toObject().value("rtl")
+        .toObject().value("rates").toObject().value(QString::number(saved.value("port").toInt()));
+    if (rate.isDouble()) { saved["sample_rate"] = rate; }
+    return saved;
 }
 
 void ConnectionPanel::connectRtlServer(const QString& host, const RadioBindSettings& bindSettings)
@@ -5476,10 +5489,19 @@ QString ConnectionPanel::storeWorkspaceConnection(QJsonObject connection, const 
         if (login || manualIcomSave) {
             reconcileIcomPath(connection, connections, next, station.value("id").toString(), login);
         }
+        // An rtl_tcp server is its host and port, whatever else has changed.
+        const auto rtlPort = [](const QJsonObject& entry) {
+            return entry.value("route").toObject().value("rtl").toObject().value("port").toInt();
+        };
         bool replaced = false;
         for (qsizetype j = 0; j < connections.size(); ++j) {
             const QJsonObject old = connections[j].toObject();
-            if ((!connection.value("id").toString().isEmpty() && old.value("id") == connection.value("id"))
+            const bool sameRtlServer = rtlPort(connection) > 0 && rtlPort(old) == rtlPort(connection)
+                && old.value("host") == connection.value("host");
+            if (sameRtlServer && connection.value("name") == connection.value("host") && old.contains("name")) {
+                connection["name"] = old.value("name");     // no new name was entered
+            }
+            if (sameRtlServer || (!connection.value("id").toString().isEmpty() && old.value("id") == connection.value("id"))
                 || (!login && !manualIcomSave && old.value("kind") == connection.value("kind") && old.value("family") == connection.value("family")
                     && old.value("serial") == connection.value("serial") && old.value("host") == connection.value("host")
                     && old.value("accountId") == connection.value("accountId")
@@ -5684,7 +5706,7 @@ void ConnectionPanel::restoreWorkspaceManual(const QJsonObject& path)
     // One computer can serve several dongles, so these come from this
     // connection rather than from whichever saved one shares its host.
     const QJsonObject rtl = path.value("route").toObject().value("rtl").toObject();
-    if (!rtl.isEmpty()) { selectRtlServerSettings(rtl); }
+    if (!rtl.isEmpty()) { selectRtlServerSettings(withLastRtlRate(path.value("host").toString(), rtl)); }
     updateManualFamilyHints();
     const int civIndex = m_manualIcomCivCombo->findData(path.value("civ").toString());
     if (civIndex >= 0) { m_manualIcomCivCombo->setCurrentIndex(civIndex); }
