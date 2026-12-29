@@ -1438,6 +1438,7 @@ set(MODEL_SOURCES
     src/models/ClientTransverter.cpp
     src/models/XvtrPolicy.cpp
     src/models/AntennaGeniusModel.cpp
+    src/models/AntennaGeniusSettingsFile.cpp
     src/models/GreenHeronModel.cpp
     src/models/MicrohamTrioModel.cpp
     src/models/MicrohamTrioRadioLink.cpp
@@ -1622,6 +1623,8 @@ set(GUI_SOURCES
     src/gui/PanadapterApplet.cpp
     src/gui/MiniPanScope.cpp
     src/gui/MiniPanApplet.cpp
+    src/gui/MiniPanSettingsDialog.cpp
+    src/gui/MiniPanTrace.cpp
     src/gui/RangeSlider.cpp
     src/gui/PanadapterStack.cpp
     src/gui/FloatingRestoreMarkers.cpp
@@ -1635,7 +1638,9 @@ set(GUI_SOURCES
     src/gui/AdaptiveFilterControls.cpp
     src/gui/FilterPassbandWidget.cpp
     src/gui/AnalogMeterFaceTheme.cpp
+    src/gui/MultiScaleMeterFace.cpp
     src/gui/SMeterGeometry.cpp
+    src/gui/SMeterSettingsDialog.cpp
     src/gui/SMeterWidget.cpp
     src/gui/CrossNeedleMeterGeometry.cpp
     src/gui/CrossNeedleMeterWidget.cpp
@@ -1730,6 +1735,8 @@ set(GUI_SOURCES
     src/gui/PhaseKnob.cpp
     src/gui/AntennaGeniusApplet.cpp
     src/gui/AntennaGeniusSetupDialog.cpp
+    src/gui/TunerGeniusSetupDialog.cpp
+    src/gui/PowerGeniusSetupDialog.cpp
     src/gui/ShackSwitchApplet.cpp
     src/gui/GreenHeronApplet.cpp
     src/gui/TitleBar.cpp

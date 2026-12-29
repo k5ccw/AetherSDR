@@ -145,6 +145,8 @@ endfunction()
 aether_add_test_desktop_object(aether_test_radio_setup_dialog src/gui/RadioSetupDialog.cpp)
 aether_add_test_desktop_object(aether_test_radio_setup_dialog_peripherals src/gui/RadioSetupDialog_Peripherals.cpp)
 aether_add_test_desktop_object(aether_test_antenna_genius_setup_dialog src/gui/AntennaGeniusSetupDialog.cpp)
+aether_add_test_desktop_object(aether_test_tuner_genius_setup_dialog src/gui/TunerGeniusSetupDialog.cpp)
+aether_add_test_desktop_object(aether_test_power_genius_setup_dialog src/gui/PowerGeniusSetupDialog.cpp)
 aether_add_test_desktop_object(aether_test_control_availability_registry src/gui/ControlAvailabilityRegistry.cpp)
 aether_add_test_desktop_object(aether_test_vfo_widget src/gui/VfoWidget.cpp)
 aether_add_test_desktop_object(aether_test_dsp_advanced_controls src/gui/DspAdvancedControls.cpp)
@@ -452,6 +454,12 @@ add_executable(pcm_compatibility_test tests/pcm_compatibility_test.cpp)
 target_link_libraries(pcm_compatibility_test PRIVATE aethercore Qt6::Core)
 add_test(NAME pcm_compatibility_test COMMAND pcm_compatibility_test)
 set_tests_properties(pcm_compatibility_test PROPERTIES TIMEOUT 60)
+
+add_executable(speaker_frame_queue_test tests/speaker_frame_queue_test.cpp)
+target_include_directories(speaker_frame_queue_test PRIVATE src)
+target_link_libraries(speaker_frame_queue_test PRIVATE Qt6::Core)
+add_test(NAME speaker_frame_queue_test COMMAND speaker_frame_queue_test)
+set_tests_properties(speaker_frame_queue_test PROPERTIES TIMEOUT 30)
 
 # CwDecoder public lifecycle/configuration race regression. Generated 24 kHz
 # stereo float CW drives the real worker/GGMorse path; no sockets or radio.
@@ -5559,6 +5567,8 @@ add_executable(flex_control_visibility_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5591,6 +5601,8 @@ add_executable(radio_setup_no_transient_window_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5632,6 +5644,8 @@ add_executable(radio_setup_region_field_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5663,6 +5677,8 @@ add_executable(radio_setup_operations_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5699,6 +5715,8 @@ add_executable(radio_setup_label_theme_token_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5729,6 +5747,8 @@ add_executable(radio_setup_window_size_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5759,6 +5779,8 @@ add_executable(radio_setup_pair_grid_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5795,6 +5817,8 @@ add_executable(radio_setup_max_power_field_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5828,6 +5852,8 @@ add_executable(radio_setup_tx_timing_fields_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5862,6 +5888,8 @@ add_executable(radio_setup_recording_mode_dim_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5897,6 +5925,8 @@ add_executable(radio_setup_headphone_output_gate_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5929,6 +5959,8 @@ add_executable(hl2_codec_suggestion_dialog_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5961,6 +5993,8 @@ add_executable(hl2_ioboard_status_dialog_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -5999,6 +6033,8 @@ add_executable(radio_nickname_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
@@ -6070,6 +6106,8 @@ add_executable(radio_setup_show_tx_waterfall_test
     $<TARGET_OBJECTS:aether_test_control_availability_registry>
     $<TARGET_OBJECTS:aether_test_radio_setup_dialog_peripherals>
     $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
     $<TARGET_OBJECTS:aether_test_kxpa100_advanced_widget>
     $<TARGET_OBJECTS:aether_test_kat500_advanced_widget>  # Kat500Model links through aetherdesktop_support -> aethercore
     $<TARGET_OBJECTS:aether_test_kpa500_advanced_widget>
@@ -7931,6 +7969,7 @@ add_executable(s_meter_geometry_test
     tests/s_meter_geometry_test.cpp
     src/gui/AnalogMeterFaceTheme.cpp
     src/models/RadioSwrValidityFilter.cpp
+    src/gui/MultiScaleMeterFace.cpp
     src/gui/SMeterGeometry.cpp
     src/gui/SMeterWidget.cpp
     $<TARGET_OBJECTS:aether_test_theme_manager>
@@ -8102,6 +8141,8 @@ add_executable(peripheral_auth_dialog_test
     src/gui/ControlAvailabilityRegistry.cpp
     src/gui/RadioSetupDialog_Peripherals.cpp
     src/gui/AntennaGeniusSetupDialog.cpp
+    src/gui/TunerGeniusSetupDialog.cpp
+    src/gui/PowerGeniusSetupDialog.cpp
     src/gui/Kxpa100AdvancedWidget.cpp
     src/gui/Kat500AdvancedWidget.cpp  # Kat500Model links through aetherdesktop_support -> aethercore
     src/gui/Kpa500AdvancedWidget.cpp
@@ -8142,6 +8183,51 @@ target_link_libraries(antenna_genius_setup_test PRIVATE
 add_test(NAME antenna_genius_setup_test COMMAND antenna_genius_setup_test)
 set_tests_properties(antenna_genius_setup_test PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+# Tuner Genius XL setup window against an in-memory tuner behind the
+# connection's command writer. Binds no socket.
+add_executable(tuner_genius_setup_test
+    tests/tuner_genius_setup_test.cpp
+    $<TARGET_OBJECTS:aether_test_tuner_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_canon_window>
+    $<TARGET_OBJECTS:aether_test_canon_message_box>
+    $<TARGET_OBJECTS:aether_test_modem_chrome>
+    $<TARGET_OBJECTS:aether_test_drag_value_popup>
+    $<TARGET_OBJECTS:aether_test_frameless_resizer>)
+target_include_directories(tuner_genius_setup_test PRIVATE src tests)
+target_link_libraries(tuner_genius_setup_test PRIVATE
+    aetherdesktop_support Qt6::Widgets Qt6::Test)
+add_test(NAME tuner_genius_setup_test COMMAND tuner_genius_setup_test)
+set_tests_properties(tuner_genius_setup_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+# Power Genius XL setup window against an in-memory amplifier behind the
+# connection's command writer: reads, writes, save and restart. Binds no socket.
+add_executable(power_genius_setup_test
+    tests/power_genius_setup_test.cpp
+    $<TARGET_OBJECTS:aether_test_power_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_antenna_genius_setup_dialog>
+    $<TARGET_OBJECTS:aether_test_canon_window>
+    $<TARGET_OBJECTS:aether_test_canon_message_box>
+    $<TARGET_OBJECTS:aether_test_modem_chrome>
+    $<TARGET_OBJECTS:aether_test_drag_value_popup>
+    $<TARGET_OBJECTS:aether_test_frameless_resizer>)
+target_include_directories(power_genius_setup_test PRIVATE src tests)
+target_link_libraries(power_genius_setup_test PRIVATE
+    aetherdesktop_support Qt6::Widgets Qt6::Test)
+add_test(NAME power_genius_setup_test COMMAND power_genius_setup_test)
+set_tests_properties(power_genius_setup_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+# The 4O3A utility's settings file: parser bounds and exact output; no socket.
+add_executable(antenna_genius_settings_file_test
+    tests/antenna_genius_settings_file_test.cpp
+    src/models/AntennaGeniusSettingsFile.cpp)
+target_include_directories(antenna_genius_settings_file_test PRIVATE src)
+target_compile_definitions(antenna_genius_settings_file_test PRIVATE
+    AETHER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(antenna_genius_settings_file_test PRIVATE Qt6::Core)
+add_test(NAME antenna_genius_settings_file_test COMMAND antenna_genius_settings_file_test)
 
 # Production Keychain adapter with an in-memory job double; no OS vault or socket.
 add_executable(peripheral_auth_keychain_test
@@ -8196,6 +8282,7 @@ add_executable(pgxl_panel_test
     tests/pgxl_panel_test.cpp
     $<TARGET_OBJECTS:aether_test_resources>
     src/gui/AmpApplet.cpp
+    src/gui/containers/ContainerTitleBar.cpp
     src/gui/AccessoryPanelWidgets.cpp
     $<TARGET_OBJECTS:aether_test_drag_value_popup>
     src/models/AmpModel.cpp
@@ -8240,6 +8327,7 @@ add_test(NAME tgxl_direct_protocol_test COMMAND tgxl_direct_protocol_test)
 add_executable(tgxl_docked_parity_test
     tests/tgxl_docked_parity_test.cpp
     src/gui/TunerApplet.cpp
+    src/gui/containers/ContainerTitleBar.cpp
     src/gui/AccessoryPanelWidgets.cpp
     $<TARGET_OBJECTS:aether_test_drag_value_popup>
     src/models/TunerModel.cpp
@@ -8267,6 +8355,7 @@ set_tests_properties(tgxl_docked_parity_test PROPERTIES
 add_executable(tgxl_antenna_names_test
     tests/tgxl_antenna_names_test.cpp
     src/gui/TunerApplet.cpp
+    src/gui/containers/ContainerTitleBar.cpp
     src/gui/AccessoryPanelWidgets.cpp
     $<TARGET_OBJECTS:aether_test_drag_value_popup>
     src/models/TunerModel.cpp
@@ -8294,6 +8383,7 @@ set_tests_properties(tgxl_antenna_names_test PROPERTIES
 add_executable(tgxl_applet_ports_test
     tests/tgxl_applet_ports_test.cpp
     src/gui/TunerApplet.cpp
+    src/gui/containers/ContainerTitleBar.cpp
     src/gui/AccessoryPanelWidgets.cpp
     $<TARGET_OBJECTS:aether_test_drag_value_popup>
     src/models/TunerModel.cpp
@@ -8848,6 +8938,8 @@ add_executable(microham_trio_peripherals_test
     src/gui/ControlAvailabilityRegistry.cpp
     src/gui/RadioSetupDialog_Peripherals.cpp
     src/gui/AntennaGeniusSetupDialog.cpp
+    src/gui/TunerGeniusSetupDialog.cpp
+    src/gui/PowerGeniusSetupDialog.cpp
     src/gui/Kxpa100AdvancedWidget.cpp
     src/gui/Kat500AdvancedWidget.cpp
     src/gui/Kpa500AdvancedWidget.cpp
@@ -12810,21 +12902,11 @@ add_executable(mini_pan_widget_test
     tests/mini_pan_widget_test.cpp
     src/gui/MiniPanScope.cpp
     src/gui/MiniPanApplet.cpp
-    $<TARGET_OBJECTS:aether_test_frameless_resizer>
-    $<TARGET_OBJECTS:aether_test_frameless_title_bar>
-    $<TARGET_OBJECTS:aether_test_settings>
-    src/core/MiniPanSettings.cpp
-    $<TARGET_OBJECTS:aether_test_theme_manager>
-    # ThemeManager.cpp calls seedGeneratedDefaults(), which lives ONLY in the
-    # generated seed TU — every other ThemeManager consumer in this file pairs
-    # the two, and omitting it is a link error, not a compile one.
-    $<TARGET_OBJECTS:aether_test_theme_seed>
-    $<TARGET_OBJECTS:aether_test_log_manager>
-    $<TARGET_OBJECTS:aether_test_async_log_writer>
+    src/gui/MiniPanTrace.cpp
 )
 target_include_directories(mini_pan_widget_test PRIVATE src)
 target_link_libraries(mini_pan_widget_test PRIVATE
-    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test
+    aethercore Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test
 )
 set_target_properties(mini_pan_widget_test PROPERTIES AUTOMOC ON)
 add_test(NAME mini_pan_widget_test COMMAND mini_pan_widget_test)
@@ -13019,6 +13101,7 @@ add_executable(amp_applet_test
     tests/amp_applet_test.cpp
     $<TARGET_OBJECTS:aether_test_resources>
     src/gui/AmpApplet.cpp
+    src/gui/containers/ContainerTitleBar.cpp
     src/gui/AccessoryPanelWidgets.cpp
     $<TARGET_OBJECTS:aether_test_drag_value_popup>
     src/models/AmpModel.cpp
