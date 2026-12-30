@@ -22,6 +22,7 @@
 #include <cmath>
 #include <chrono>
 #include <limits>
+#include <optional>
 #include <utility>
 #include <variant>
 
@@ -321,6 +322,7 @@ RadioCapabilities RtlSdrBackend::capabilities() const
         c.broadcastFmReceive = BroadcastFmReceive{{50, 75}, true, true};
     }
     c.receiveAudioControl = ReceiveAudioControl{SliceFrequencyControl::Authority::Engine};
+    c.sliceAudioControl = std::nullopt;
     c.receiveAudioExport = ReceiveAudioExport{{24000, 48000}, m_receiverCapacity};
     c.receiveAudioPlayout = std::nullopt;
     c.dspParameterReset = std::nullopt;
