@@ -2,7 +2,9 @@
 
 #include <QString>
 
+#include <algorithm>
 #include <array>
+#include <cstdlib>
 
 namespace AetherSDR {
 
@@ -21,7 +23,22 @@ struct RtlTcpEndpoint {
     {
         return QStringLiteral("tcp:%1:%2").arg(host.toLower()).arg(port);
     }
-    static bool isIdentity(const QString& serial) { return serial.startsWith(QLatin1String("tcp:")); }
+    // Checks the whole form: a USB dongle's serial is free text and may start
+    // with the same four characters.
+    static bool isIdentity(const QString& serial)
+    {
+        const qsizetype colon = serial.lastIndexOf(QLatin1Char(':'));
+        return serial.startsWith(QLatin1String("tcp:")) && colon > 4
+            && serial.sliced(colon + 1).toUShort() > 0;
+    }
+    // Only offered rates go to a server: they are far enough apart for the
+    // stream to show which one the dongle runs at.
+    static quint32 nearestSampleRate(quint32 requestedHz)
+    {
+        return *std::ranges::min_element(kSampleRatesHz, {}, [requestedHz](quint32 rateHz) {
+            return std::abs(qint64(rateHz) - qint64(requestedHz));
+        });
+    }
 };
 
 } // namespace AetherSDR

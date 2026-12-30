@@ -47,7 +47,7 @@ The dongle can be plugged into another computer, such as a Raspberry Pi at the a
 - **Controls are not confirmed by the dongle.** `rtl_tcp` never replies to a command, so AetherSDR shows a setting once it is sent. The receiver settings page says **Settings sent, not confirmed**, and **Tools → Radio Health...** says **Sent, not confirmed**.
 - **Sample rate check:** AetherSDR measures the rate at which samples arrive and warns if it is not the one you chose. This takes about 16 seconds after connecting.
 - **Delay:** AetherSDR holds a short reserve of samples to ride over network gaps, so audio runs about a quarter second behind at 2.4 MS/s and up to three quarters at 0.25 MS/s.
-- Each retune of the capture is followed by a short silence, about half a second at 2.4 MS/s and a second or more at 0.25 MS/s, while samples from the old frequency are thrown away and the reserve refills. Tuning a slice inside the capture does not.
+- Each retune of the capture is followed by a short silence, about half a second at 2.4 MS/s and a second or more at 0.25 MS/s, while samples from the old frequency are thrown away and the reserve refills. Tuning a slice inside the capture, or changing the RF gain, does not.
 
 ## Using an RTL-SDR
 

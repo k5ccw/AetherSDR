@@ -114,8 +114,22 @@ bool RtlTcpDevice::send(tcp::Command command, std::int64_t value)
     const std::int64_t started = m_link->nowNs();
     m_writeFailed = !m_link->write(bytes.data(), bytes.size(),
         int(std::max<std::int64_t>(0, m_writeBudgetNs) / 1'000'000));
-    m_lastCommandNs = m_link->nowNs();
-    m_writeBudgetNs -= m_lastCommandNs - started;
+    const std::int64_t now = m_link->nowNs();
+    m_writeBudgetNs -= now - started;
+    switch (command) {
+    case tcp::Command::CenterHz:
+    case tcp::Command::SampleRateHz:
+    case tcp::Command::DirectSampling:
+    case tcp::Command::OffsetTuning:
+        m_lastTuningNs = now;
+        m_flush = true;
+        break;
+    case tcp::Command::ManualGain:
+    case tcp::Command::GainTenths:
+    case tcp::Command::Ppm:
+    case tcp::Command::Agc:
+        break;
+    }
     return !m_writeFailed;
 }
 
@@ -133,11 +147,13 @@ bool RtlTcpDevice::set(T::Control control, std::int64_t value)
     case T::Control::SampleRate:
         // Bytes on the way were sampled at the old rate, so they are dated by
         // the old clock before a new one starts.
-        if (m_link) { m_lastCommandNs = m_link->nowNs(); }
+        if (m_link) { m_lastTuningNs = m_link->nowNs(); }
         updateKeepFrom();
         delivered = send(tcp::Command::SampleRateHz, value);
         m_clock.restart(std::uint32_t(value), m_received);
         m_rateCheck.setRate(std::uint32_t(value));
+        m_rateDraining = true;
+        m_rateSetNs = m_lastTuningNs;
         m_measuredRateHz.store(0, std::memory_order_relaxed);
         m_rateVerdict.store(RtlTcpRateCheck::Verdict::Unknown, std::memory_order_release);
         break;
@@ -187,28 +203,32 @@ void RtlTcpDevice::updateKeepFrom()
     const std::int64_t transferNs = rate > 0
         ? std::int64_t(RtlTcpPacer::kTransferBytes) * 500'000'000 / rate : 0;
     const auto position = m_clock.positionAt(
-        m_lastCommandNs + std::int64_t(m_commandDelayMs) * 1'000'000 + transferNs);
+        m_lastTuningNs + std::int64_t(m_commandDelayMs) * 1'000'000 + transferNs);
     m_keepFrom = std::max(m_keepFrom, position.value_or(0));
 }
 
 bool RtlTcpDevice::resetBuffer()
 {
     if (!m_link) { return false; }
+    m_writeBudgetNs = std::int64_t(kWriteBudgetMs) * 1'000'000;
+    if (!m_flush) { return true; }
+    m_flush = false;
     constexpr std::size_t kBlock = RtlTcpPacer::kBlockBytes;
     const std::int64_t rate = m_sent[std::size_t(T::Control::SampleRate)].value_or(0);
     // Everything received so far carries the old tuning; keep only the partial
     // block, which holds the I/Q pairing.
     while (m_backlog >= kBlock) { dropFrontBlock(); }
-    std::vector<std::uint8_t> ring((std::size_t(rate) * 2 * kRingSeconds / kBlock + 2) * kBlock);
-    std::copy_n(m_ring.begin() + std::ptrdiff_t(m_front), m_backlog, ring.begin());
-    m_ring = std::move(ring);
-    m_front = 0;
+    const std::size_t ringBytes = (std::size_t(rate) * 2 * kRingSeconds / kBlock + 2) * kBlock;
+    if (m_ring.size() != ringBytes) {
+        std::vector<std::uint8_t> ring(ringBytes);
+        std::copy_n(m_ring.begin() + std::ptrdiff_t(m_front), m_backlog, ring.begin());
+        m_ring = std::move(ring);
+        m_front = 0;
+    }
     m_pacer.configure(std::uint32_t(rate));
     updateKeepFrom();
     m_settling = true;
     m_settleStartNs = m_link->nowNs();
-    m_rateCheck.restartWindow();
-    m_writeBudgetNs = std::int64_t(kWriteBudgetMs) * 1'000'000;
     return true;
 }
 
@@ -246,19 +266,25 @@ int RtlTcpDevice::readAsync(Callback callback, void* context)
     // until the read ends, and its callback checks for pending work.
     m_cancel.store(false, std::memory_order_release);
     if (!m_link || m_ring.empty()) { return ServerGone; }
-    m_pacer.restart();
     std::int64_t lastArrivalNs = m_link->nowNs();
+    std::int64_t lastBlockNs = lastArrivalNs;
     while (!m_cancel.load(std::memory_order_acquire)) {
         const std::uint64_t before = m_received;
         if (!receive()) { return ServerGone; }
         const std::int64_t now = m_link->nowNs();
         if (m_received != before) {
             lastArrivalNs = now;
-            if (!m_settling) {
+            // A stream too thin to play still has to be measured.
+            m_rateDraining = m_rateDraining && now - m_rateSetNs < std::int64_t(kMaxDrainMs) * 1'000'000;
+            if (!m_rateDraining) {
                 m_rateCheck.observe(m_received, now);
                 m_measuredRateHz.store(m_rateCheck.measuredHz(), std::memory_order_relaxed);
                 m_rateVerdict.store(m_rateCheck.verdict(), std::memory_order_release);
             }
+        }
+        if (now - lastArrivalNs > std::int64_t(kStallTimeoutMs) * 1'000'000
+            || now - lastBlockNs > std::int64_t(kSilenceTimeoutMs) * 1'000'000) {
+            return Stalled;
         }
         if (m_settling) {
             // A late burst can still reveal that more of the backlog is old;
@@ -269,8 +295,7 @@ int RtlTcpDevice::readAsync(Callback callback, void* context)
             }
             // Bounded: a server that refused the rate and sends faster never
             // converges. Playing on lets the rate check see and report it.
-            if (!m_clock.converged() && now - m_settleStartNs < std::int64_t(kMaxDrainMs) * 1'000'000
-                && now - lastArrivalNs <= std::int64_t(kStallTimeoutMs) * 1'000'000) {
+            if (!m_clock.converged() && now - m_settleStartNs < std::int64_t(kMaxDrainMs) * 1'000'000) {
                 m_link->waitReadable(20);
                 continue;
             }
@@ -278,12 +303,13 @@ int RtlTcpDevice::readAsync(Callback callback, void* context)
         const std::int64_t waitNs = m_pacer.waitNs(m_backlog, now);
         if (waitNs == 0) {
             m_settling = false;
+            m_rateDraining = false;
+            lastBlockNs = now;
             callback(m_ring.data() + m_front, std::uint32_t(RtlTcpPacer::kBlockBytes), context);
             dropFrontBlock();
             m_pacer.released(m_backlog, now);
             continue;
         }
-        if (now - lastArrivalNs > std::int64_t(kStallTimeoutMs) * 1'000'000) { return Stalled; }
         m_link->waitReadable(waitNs < 0 ? 20 : int(std::min<std::int64_t>(20, waitNs / 1'000'000 + 1)));
     }
     return Cancelled;
@@ -372,9 +398,9 @@ void RtlTcpDial::fail(const QString& message)
 void RtlTcpDial::readGreeting()
 {
     if (!m_socket) { return; }
-    std::array<std::uint8_t, tcp::kGreetingSize> bytes{};
-    const qint64 count = m_socket->read(reinterpret_cast<char*>(bytes.data()), qint64(m_reader.missing()));
-    const auto state = m_reader.add(std::span(bytes).first(std::size_t(std::max<qint64>(0, count))));
+    const auto state = m_reader.receive([this](std::uint8_t* bytes, std::size_t size) {
+        return m_socket->read(reinterpret_cast<char*>(bytes), qint64(size));
+    });
     if (state == tcp::GreetingReader::State::Incomplete) { return; }
     const auto greeting = m_reader.greeting();
     if (!greeting) {

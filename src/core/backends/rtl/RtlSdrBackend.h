@@ -206,7 +206,6 @@ private:
     RtlSliceSettings::ReadResult m_savedSettings;
     bool m_settingsActive = false;
     bool m_restoreAttempted = false;
-    bool m_restoreFollowsSlice = false;
     RtlCaptureTransaction::Token m_restoreToken;
     QVector<int> m_removedSettings;
     QSet<int> m_omittedSettings;
@@ -216,6 +215,8 @@ private:
 
     std::unique_ptr<RtlSdrWorker> m_worker;
     std::unique_ptr<RtlTcpDial> m_dial;   // engaged only while reaching an rtl_tcp server
+    bool m_network = false;               // this session's dongle is behind such a server
+    uint32_t supportedSampleRate(uint32_t requestedHz) const;
     std::shared_ptr<RtlStartupTrace> m_startupTrace;
     void markStartup(RtlStartupTrace::Kind kind, int slot = -1);
     std::array<WfmStereoStatus, 8> m_wfmStatus{};

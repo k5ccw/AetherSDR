@@ -59,6 +59,9 @@ public:
     RtlLinkStatus linkStatus() const override;
 
     static constexpr int kStallTimeoutMs = 5000;
+    // Longest silence while a few bytes still trickle in. Later than the rate
+    // warning, which names the cause on a link that is only too slow.
+    static constexpr int kSilenceTimeoutMs = 30000;
     // Allowance for a command to reach the server and the tuner to settle, on
     // top of the network's own round trip.
     static constexpr int kCommandDelayMs = 150;
@@ -72,7 +75,7 @@ private:
     static constexpr std::int64_t kRingSeconds = 2;
 
     bool send(tcp::Command command, std::int64_t value);
-    // Everything sampled before the last command took effect is old.
+    // Everything sampled before the last tuning command took effect is old.
     void updateKeepFrom();
     std::uint64_t frontPosition() const { return m_received - m_backlog; }
 
@@ -95,9 +98,15 @@ private:
 
     std::uint64_t m_received = 0;
     std::uint64_t m_keepFrom = 0;
-    std::int64_t m_lastCommandNs = 0;
+    std::int64_t m_lastTuningNs = 0;
+    // The tuning changed, so what is buffered belongs to another frequency.
+    // Gain and ppm leave this alone: samples from before them are fine to play.
+    bool m_flush = true;
     std::int64_t m_settleStartNs = 0;
     bool m_settling = false;
+    // Old samples still in the queue would be measured against the new rate.
+    bool m_rateDraining = false;
+    std::int64_t m_rateSetNs = 0;
     std::int64_t m_writeBudgetNs = std::int64_t(kWriteBudgetMs) * 1'000'000;
     // A command cut short leaves the server out of step; nothing may follow it.
     bool m_writeFailed = false;

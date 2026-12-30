@@ -96,8 +96,6 @@ public:
         *this = {};
         m_requestedHz = sampleRateHz;
     }
-    // Forgets the window but not the verdict: samples were skipped.
-    void restartWindow() { m_open = false; }
 
     void observe(std::uint64_t receivedBytes, std::int64_t nowNs)
     {

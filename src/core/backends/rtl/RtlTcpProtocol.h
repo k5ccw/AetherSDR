@@ -56,10 +56,23 @@ class GreetingReader {
 public:
     enum class State { Incomplete, Refused, Complete };
 
-    std::size_t missing() const { return kGreetingSize - m_size; }
+    // read(bytes, size) returns how many bytes it stored, or less than 1. It is
+    // never asked for more than the greeting, because samples follow at once.
+    template<class Read> State receive(Read&& read)
+    {
+        std::array<std::uint8_t, kGreetingSize> bytes{};
+        const std::int64_t count = read(bytes.data(), kGreetingSize - m_size);
+        return add(std::span(bytes).first(std::size_t(std::max<std::int64_t>(0, count))));
+    }
+    std::optional<Greeting> greeting() const
+    {
+        return parseGreeting(std::span(m_bytes).first(m_size));
+    }
+
+private:
     State add(std::span<const std::uint8_t> bytes)
     {
-        const std::size_t count = std::min(bytes.size(), missing());
+        const std::size_t count = std::min(bytes.size(), kGreetingSize - m_size);
         std::copy_n(bytes.begin(), count, m_bytes.begin() + std::ptrdiff_t(m_size));
         m_size += count;
         constexpr std::array<std::uint8_t, 4> kMagic{'R', 'T', 'L', '0'};
@@ -69,12 +82,6 @@ public:
         }
         return m_size == kGreetingSize ? State::Complete : State::Incomplete;
     }
-    std::optional<Greeting> greeting() const
-    {
-        return parseGreeting(std::span(m_bytes).first(m_size));
-    }
-
-private:
     std::array<std::uint8_t, kGreetingSize> m_bytes{};
     std::size_t m_size = 0;
 };

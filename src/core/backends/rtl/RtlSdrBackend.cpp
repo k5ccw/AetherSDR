@@ -177,6 +177,11 @@ uint32_t RtlSdrBackend::clampSampleRate(uint32_t requestedHz)
     return bestRate;
 }
 
+uint32_t RtlSdrBackend::supportedSampleRate(uint32_t requestedHz) const
+{
+    return m_network ? RtlTcpEndpoint::nearestSampleRate(requestedHz) : clampSampleRate(requestedHz);
+}
+
 uint32_t RtlSdrBackend::restorableSampleRate(uint32_t savedHz)
 {
     const uint32_t rate = clampSampleRate(savedHz);
@@ -360,13 +365,15 @@ RadioCapabilities RtlSdrBackend::capabilities() const
 
 void RtlSdrBackend::connectRadio(const RadioConnectRequest& request)
 {
-    // The model retries every few seconds; a dial still under way is that retry.
-    if (m_dial && request.automaticReconnect) { return; }
+    // The model retries every few seconds. A server that is still being reached,
+    // or whose first capture is being prepared, is that retry.
+    if (m_connecting && request.automaticReconnect && !request.host.isEmpty()) { return; }
     if (m_worker || m_dial) {
         disconnectRadio();
     }
     // USB dongles are addressed by serial. Only a network one has a host.
-    if (!request.host.isEmpty()) {
+    m_network = !request.host.isEmpty();
+    if (m_network) {
         connectServer(request);
         return;
     }
@@ -477,16 +484,14 @@ bool RtlSdrBackend::prepareInitialRequest(const QVariantMap& params)
     m_requested = {};
     m_nextNotchId = 0;
     m_requested.hardware.centerHz = static_cast<std::uint32_t>(m_panCenterHz);
-    m_requested.hardware.sampleRateHz = m_sampleRateHz;
+    m_requested.hardware.sampleRateHz = supportedSampleRate(
+        params.value(QStringLiteral("sampleRateHz"), m_sampleRateHz).toUInt());
     m_requested.hardware.ppm = m_ppmCorrection;
     m_requested.dcSuppression = m_dcSuppression;
     if (params.contains("initialFrequencyHz")) {
         const double hz = params.value("initialFrequencyHz").toDouble();
         if (!std::isfinite(hz)) { return false; }
         m_requested.hardware.centerHz = static_cast<std::uint32_t>(clampFrequency(hz));
-    }
-    if (params.contains("sampleRateHz")) {
-        m_requested.hardware.sampleRateHz = clampSampleRate(params.value("sampleRateHz").toUInt());
     }
     const int requestedGain = std::clamp(params.value("gainDb", m_panRfGainDb).toInt(), -100, 100);
     m_requested.hardware.gainTenths = nearestGainTenths(m_tunerGainsTenths, requestedGain * 10);
@@ -500,13 +505,6 @@ void RtlSdrBackend::connectServer(const RadioConnectRequest& request)
     // The caller's identity already chose the settings scope; keep it.
     const QString identity = request.serialIdentity.reportedSerial.isEmpty()
         ? RtlTcpEndpoint::identity(request.host, port) : request.serialIdentity.reportedSerial;
-    if (const uint32_t chosenHz = request.params.value(QStringLiteral("sampleRateHz")).toUInt()) {
-        // A capture narrower than the remembered one may leave the saved
-        // receiver outside it, so the restore must move the capture to it.
-        const uint32_t rate = clampSampleRate(chosenHz);
-        m_restoreFollowsSlice = m_restoreFollowsSlice || rate < m_sampleRateHz;
-        m_sampleRateHz = rate;
-    }
     m_dial = std::make_unique<RtlTcpDial>();
     m_connecting = true;
     // Both handlers retire the dial from inside its own signal.
@@ -1535,7 +1533,7 @@ void RtlSdrBackend::invokeExtension(const QString& ns, const QString& verb,
     } else if (ok && verb == QLatin1String("offset_tuning.set") && (value == 0 || value == 1)) {
         desired.hardware.offsetTuning = int(value);
     } else if (ok && verb == QLatin1String("sample_rate.set") && value > 0 && value <= UINT32_MAX) {
-        desired.hardware.sampleRateHz = clampSampleRate(static_cast<std::uint32_t>(value));
+        desired.hardware.sampleRateHz = supportedSampleRate(static_cast<std::uint32_t>(value));
     } else {
         emit extensionError(requestId, tr("Invalid RTL-SDR control or value")); return;
     }
@@ -1685,9 +1683,10 @@ void RtlSdrBackend::restoreAcceptedSlices()
         }
         return;
     }
-    if (m_restoreFollowsSlice) {
+    // A capture narrower than the saved one may leave the saved receiver
+    // outside it, so the capture moves to the receiver.
+    if (m_sampleRateHz < saved.sampleRateHz) {
         desired.followReceiverId = desired.receivers.front().passband.stableId;
-        m_restoreFollowsSlice = false;
     }
     if (requestCapture(desired)) { m_restoreToken = m_capture.requested(); }
     if (unsupportedAnalogFilter) { emit configurationWarning(analogWarning); }
@@ -1706,7 +1705,6 @@ void RtlSdrBackend::applyRestoredState(const RestoredRadioState& state)
     m_dcSuppression = m_savedDeviceSettings.values.dcSuppression;
     m_receiveMetersEnabled = m_savedDeviceSettings.values.receiveMetersEnabled;
     m_directSampling = 0;
-    m_restoreFollowsSlice = false;
 
     if (state.rfFrequencyHz > 0) {
         const double clampedHz = clampFrequency(state.rfFrequencyHz);
@@ -1740,7 +1738,6 @@ void RtlSdrBackend::applyRestoredState(const RestoredRadioState& state)
             && clampSampleRate(static_cast<std::uint32_t>(saved.sampleRateHz)) == saved.sampleRateHz) {
             m_panCenterHz = saved.captureCenterHz;
             m_sampleRateHz = restorableSampleRate(static_cast<std::uint32_t>(saved.sampleRateHz));
-            m_restoreFollowsSlice = m_sampleRateHz < saved.sampleRateHz;
         }
         m_sliceFreqHz = m_panCenterHz;
         const bool nativeRestore = RtlReceivePipeline::kQualifiedWfmEnabled
@@ -1861,13 +1858,18 @@ void RtlSdrBackend::serviceCapture()
     m_diagnostics = m_worker->diagnostics();
     markStartup(RtlStartupTrace::SnapshotDone);
     const auto linkStatus = m_worker->linkStatus();
+    const int previousMismatch = m_linkStatus.rateMismatch;
     if (m_connected && linkStatus != std::exchange(m_linkStatus, linkStatus)) {
         const QString warning = sampleRateWarning();
         if (warning != m_sampleRateWarning) {
             m_sampleRateWarning = warning;
             emit extensionStatus(QStringLiteral("rtl"), QStringLiteral("settings"), deviceSettingsStatus());
             if (!producer || producer.data() != m_worker.get()) { return; }
-            if (!warning.isEmpty()) { emit configurationWarning(warning); }
+            // The settings page follows the measured rate; the operator is
+            // interrupted once.
+            if (!warning.isEmpty() && linkStatus.rateMismatch != previousMismatch) {
+                emit configurationWarning(warning);
+            }
             if (!producer || producer.data() != m_worker.get()) { return; }
         }
     }

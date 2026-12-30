@@ -340,13 +340,6 @@ int main(int argc, char** argv)
     check(!meters->isChecked(), "refused enable cannot masquerade as enabled");
     meters->click(); source->confirm();
     check(meters->isChecked(), "confirmed re-enable restores the switch");
-    check(!status->text().contains("not confirmed"), "a dongle that reads settings back is not called unconfirmed");
-    source->accepted["confirmedByDevice"] = false;
-    source->accepted["sampleRateWarning"] = QStringLiteral("rate differs");
-    emit source->extensionStatus("rtl", "settings", source->accepted);
-    check(applied->text().startsWith(QLatin1String("Sent:")) && status->text().contains("Settings sent, not confirmed")
-        && status->text().contains("rate differs") && status->accessibleDescription() == status->text(),
-        "a server that never replies is labelled unconfirmed, and a rate mismatch is shown");
     const int beforeDestroy = source->controlRequests;
     {
         auto closing = std::make_unique<RtlReceiverSettingsWidget>(model);

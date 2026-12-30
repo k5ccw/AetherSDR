@@ -25,7 +25,6 @@ public:
         m_bytesPerSecond = std::max<std::uint64_t>(1, std::uint64_t(sampleRateHz) * 2);
         m_primed = false;
     }
-    void restart() { m_primed = false; }
 
     std::size_t marginBytes() const { return std::size_t(m_bytesPerSecond * kMarginMs / 1000); }
     // Backlog that starts playback: one transfer, plus the margin that must
