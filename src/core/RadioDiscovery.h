@@ -95,6 +95,9 @@ struct RadioInfo {
     QString bands;
     RadioBindSettings bindSettings;
     QHostAddress sessionBindAddress;
+    // Receive sample rate the operator chose for this connection; 0 leaves it to
+    // the backend.
+    quint32 requestedSampleRateHz{0};
 
     // Connected GUI client info (from discovery broadcast)
     QStringList guiClientStations;
