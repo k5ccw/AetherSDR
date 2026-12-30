@@ -1679,6 +1679,12 @@
   "split": "",
   "confidence": "high"
  },
+ "core/RtlTcpEndpoint.h": {
+  "tag": "ui-support",
+  "note": "Client-side connection vocabulary for a dongle shared by an rtl_tcp server: default port, offered sample rates, and the host:port identity its settings are saved under. Connection plumbing like IcomSettings.h; no wire code, no radio state.",
+  "split": "",
+  "confidence": "high"
+ },
  "core/SystemInfo.h": {
   "tag": "ui-support",
   "note": "Process-local per-thread CPU diagnostics and sampling math for the Runtime Monitor. Host observability plumbing, not radio state.",
