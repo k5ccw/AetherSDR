@@ -303,6 +303,11 @@ public:
     int  txInputBytesPerSample() const { return txInputIsFloat32() ? 4 : 2; }
     bool txInputNormalizationTo48k() const;
     bool txRadeResamplingTo24k() const { return m_radeTxNeedsResample; }
+    bool rxRecordingFeedAvailable() const
+    {
+        return m_rxProcessingRunning.load(std::memory_order_acquire)
+            && !m_recordingFeedHeld.load(std::memory_order_acquire);
+    }
     bool rxOutputResamplingActive() const { return m_rxOutputRate.load() != m_rxProducerRate.load(); }
     QJsonArray audioEndpointDiagnostics() const;
     QJsonObject startAutomationAudioCapture(int durationMs,
@@ -955,6 +960,7 @@ signals:
                                              const QByteArray& pcmFloat,
                                              int sampleRate,
                                              int channels);
+    void rxRecordingPcmReady(const AetherSDR::PcmFrame& frame);
     void receivePresentationOutputAudioReady(const QString& source,
                                              const QString& sourceId,
                                              const QByteArray& pcmStereoFloat,
@@ -1241,6 +1247,7 @@ private:
     std::atomic<int> m_rxDeviceChannels{2};
     std::atomic<bool> m_rxOutputOpen{false};
     void setRxOutputOpen(bool open);
+    bool m_rxSinkReopening{false};
     // RX was asked for and not deliberately stopped, so a device change
     // retries an open that failed (#7616).
     bool m_rxStreamWanted{false};
@@ -1479,6 +1486,9 @@ private:
     void captureLineOutAudio(const QByteArray& pcm, int sampleRate);
     void resetLineOutCapture();
     PcmProducer m_lineOutProducer;
+    PcmProducer m_recordingProducer;
+    std::atomic<bool> m_rxProcessingRunning{false};
+    std::atomic<bool> m_recordingFeedHeld{false};
     bool m_lineOutCaptureEnabled{false};
     bool m_lineOutProducerStarted{false};
     int m_lineOutDeviceRate{0};

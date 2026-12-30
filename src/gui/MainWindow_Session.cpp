@@ -1660,6 +1660,10 @@ void MainWindow::wireRadioModel()
     });
     connect(&m_radioModel, &RadioModel::sliceRemoved,
             this, &MainWindow::onSliceRemoved);
+    // Queued: a CAT or TCI server can clear its split while this window is
+    // being torn down.
+    connect(&m_radioModel, &RadioModel::clientSplitsChanged,
+            this, &MainWindow::updateSplitState, Qt::QueuedConnection);
     // A removed TX slice hands a radio-wide span control to the fallback
     // pane (#5750). Queued: the slice may still be in the model's list while
     // sliceRemoved is being delivered.
@@ -3308,8 +3312,13 @@ void MainWindow::wireCatPorts()
 void MainWindow::wireRxDemodAudioSinks()
 {
     if (m_qsoRecorder) {
+        m_qsoRecorder->setProcessedRxAvailableProvider([this]() {
+            return !m_rxPlaybackMuters.muted() && m_audio && m_audio->rxRecordingFeedAvailable();
+        });
         connect(&m_radioModel, &RadioModel::rxDemodAudioReady,
                 m_qsoRecorder, &QsoRecorder::feedRxFrame);
+        connect(m_audio, &AudioEngine::rxRecordingPcmReady,
+                m_qsoRecorder, &QsoRecorder::feedProcessedRxFrame);
     }
 
     // A5: both RX backends consume the selected pre-monitor source. The facade
